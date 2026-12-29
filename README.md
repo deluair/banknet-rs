@@ -241,6 +241,77 @@ fn run_pipeline() -> Result<()> {
 
 ---
 
+## Foreign Language Wrappers (Python, R & Stata)
+
+Zero-extra-crate wrappers invoke the compiled `banknet` binary (`crates/banknet-cli`) via automatic temporary CSV/JSON marshaling. Build once with `cargo build --release` (or set `BANKNET_BIN=/path/to/banknet`). All three wrappers auto-discover `BANKNET_BIN`, `$CARGO_TARGET_DIR/{release,debug}/banknet`, `target/{release,debug}/banknet`, and `PATH`.
+
+### Python (`wrappers/python/banknet_py.py`)
+
+Requires only Python stdlib + NumPy (optional duck-typed `pandas.DataFrame` input). Returns native `np.ndarray` (`float64` / `bool_`) vectors and 2D `(N, N)` reconstructed matrices. Uses 0-based `shock_bank`.
+
+```python
+import sys, numpy as np
+sys.path.insert(0, "wrappers/python")
+import banknet_py as bn
+
+# Reconstruct bilateral claims, then run DebtRank and Rogers-Veraart clearing
+a = np.array([40.0, 25.0, 15.0, 20.0])
+l = np.array([35.0, 30.0, 20.0, 15.0])
+ras = bn.reconstruct(a, l, method="ras")                        # ras["matrix"]: (4, 4) np.ndarray
+dr  = bn.debtrank(ras["matrix"], variant="linear", shock_bank=0) # dr["final_distress"]: (4,) np.ndarray
+clr = bn.clearing(ras["matrix"], alpha=0.85, beta=0.85)          # clr["greatest"]["payments"], ["defaulted"]
+
+# Full 4-pillar pipeline from CSV path, DataFrame, dict of arrays, or 2D matrix
+res = bn.parity("benchmarks/data/parity.csv", scenarios=1000, seed=42)
+```
+
+Run the built-in doctests and example:
+
+```bash
+PYTHONPATH=wrappers/python python3 -m doctest -v wrappers/python/banknet_py.py
+python3 wrappers/python/banknet_py.py
+```
+
+### R (`wrappers/r/banknet.R`)
+
+Serializes `data.frame`/`data.table`/matrix inputs via `data.table::fwrite` and returns a tidy `banknet_result` list with `$summary` (`data.frame`), optional `$banks` (`data.frame` when `include_vectors = TRUE`), and native R matrices (`byrow = TRUE`). Uses `jsonlite` if installed and falls back to a built-in base-R JSON parser otherwise. Uses 1-based R indexing for `shock_bank`.
+
+```r
+source("wrappers/r/banknet.R")
+
+df <- data.table::fread("benchmarks/data/parity.csv")
+res <- banknet_estimate(df, scenarios = 1000L, bootstrap = 200L,
+                        alpha = 0.85, beta = 0.85, shock_bank = 1L,
+                        include_vectors = TRUE)
+res$summary        # tidy data.frame (pillar, metric, value)
+head(res$banks)    # bank-level DebtRank, clearing payments/defaults, GLT systemicness
+
+# Single-pillar helpers: banknet_reconstruct(), banknet_debtrank(), banknet_clearing(), banknet_firesale()
+ras <- banknet_reconstruct(c(40, 25, 15, 20), c(35, 30, 20, 15), method = "ras")
+```
+
+### Stata (`wrappers/stata/banknet.ado`)
+
+Zero-SSC `eclass` command (Stata 16+ / StataNow 19.5) that writes the active sample to a full-precision temporary CSV in built-in Mata, calls `banknet` via `shell`, parses JSON results in Mata, and stores all scalars into both `e()` and `r()` (plus `e(summary)` matrix and optional bank-level variables via `parity generate(prefix)`). Uses 1-based Stata indexing for `shockbank()`.
+
+```stata
+adopath + "wrappers/stata"
+import delimited "benchmarks/data/parity.csv", clear
+
+banknet interbank_assets interbank_liabilities, ///
+    id(bank_id) equity(equity) extassets(external_assets) ///
+    totassets(total_assets) shockvar(shock) ///
+    weights(w_loans w_securities w_wholesale) ///
+    scenarios(1000) bootstrap(200) alpha(0.85) beta(0.85) seed(42) ///
+    parity generate(bn) replace
+
+ereturn list          // e(dr_linear), e(rv_hi_shortfall), e(glt_av), e(mc_es95_av), ...
+return list           // mirrored r() scalars
+matrix list e(summary)
+```
+
+---
+
 ## Numerical Parity, Data Provenance & Verification
 
 ### Cross-Engine Parity on `scale.csv` ($N = 500$, `benchmarks/results.json`)
@@ -324,6 +395,10 @@ banknet-rs/
 │   ├── MATH_SPEC.md            # Complete mathematical derivations, theorems & stability proofs
 │   ├── AUDIT_REPORT.md         # Adversarial numerical, econometric & fairness audit
 │   └── DATA_PROVENANCE.md      # Agency sources, schemas, row counts & overlap stats
+├── wrappers/
+│   ├── python/banknet_py.py    # Zero-extra-crate Python + NumPy wrapper with runnable doctests
+│   ├── r/banknet.R             # R wrapper (`data.table::fwrite`, tidy list/data.frame output)
+│   └── stata/banknet.ado       # Stata `.ado` wrapper (`shell` + Mata CSV/JSON -> `e()`/`r()`)
 └── scripts/
     └── verify.sh               # Local 4-gate CI script (no .github/workflows)
 ```
