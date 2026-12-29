@@ -96,10 +96,11 @@ impl Xoshiro256PlusPlus {
         (((self.next_u64() >> 11) as f64) + 0.5) * (1.0 / 9_007_199_254_740_992.0)
     }
 
-    /// Returns a uniform integer in `0..upper` using Lemire's unbiased rejection method.
+    /// Returns a uniform integer in `0..upper` using Lemire's fast divisionless multiply-shift rejection method.
     ///
     /// # Errors
     /// Returns [`BanknetError::InvalidParameter`] if `upper == 0`.
+    #[inline]
     pub fn next_usize_bounded(&mut self, upper: usize) -> Result<usize> {
         if upper == 0 {
             return Err(BanknetError::InvalidParameter {
@@ -109,13 +110,36 @@ impl Xoshiro256PlusPlus {
             });
         }
         let n = upper as u64;
-        let threshold = n.wrapping_neg() % n;
-        loop {
-            let r = self.next_u64();
-            if r >= threshold {
-                return Ok((r % n) as usize);
+        let mut x = self.next_u64();
+        let mut m = u128::from(x) * u128::from(n);
+        let mut l = m as u64;
+        if l < n {
+            let t = n.wrapping_neg() % n;
+            while l < t {
+                x = self.next_u64();
+                m = u128::from(x) * u128::from(n);
+                l = m as u64;
             }
         }
+        Ok((m >> 64) as usize)
+    }
+
+    /// Internal fast Lemire bounded draw when caller guarantees `upper >= 1`.
+    #[inline]
+    pub(crate) fn next_usize_bounded_unchecked(&mut self, upper: usize) -> usize {
+        let n = upper as u64;
+        let mut x = self.next_u64();
+        let mut m = u128::from(x) * u128::from(n);
+        let mut l = m as u64;
+        if l < n {
+            let t = n.wrapping_neg() % n;
+            while l < t {
+                x = self.next_u64();
+                m = u128::from(x) * u128::from(n);
+                l = m as u64;
+            }
+        }
+        (m >> 64) as usize
     }
 
     /// Draws a standard normal variate $Z \sim \mathcal{N}(0, 1)$ via the Marsaglia polar method.
@@ -335,6 +359,92 @@ impl Xoshiro256PlusPlus {
         let mut out = vec![0.0_f64; k];
         self.multivariate_student_t_into(mean, chol_lower, df, &mut z, &mut out)?;
         Ok(out)
+    }
+
+    /// Internal zero-validation multivariate Normal draw with pre-validated `mean` and `chol_lower`.
+    #[inline]
+    pub(crate) fn multivariate_normal_fast_into(
+        &mut self,
+        mean: &[f64],
+        chol_slice: &[f64],
+        z_scratch: &mut [f64],
+        out: &mut [f64],
+    ) {
+        let k = mean.len();
+        for slot in z_scratch.iter_mut() {
+            *slot = self.standard_normal();
+        }
+        if k == 3 {
+            let z0 = z_scratch[0];
+            let z1 = z_scratch[1];
+            let z2 = z_scratch[2];
+            out[0] = mean[0] + chol_slice[0] * z0;
+            out[1] = mean[1] + (chol_slice[3] * z0 + chol_slice[4] * z1);
+            out[2] = mean[2] + (chol_slice[6] * z0 + chol_slice[7] * z1 + chol_slice[8] * z2);
+            return;
+        }
+        for i in 0..k {
+            let row = &chol_slice[i * k..i * k + (i + 1)];
+            out[i] = mean[i] + dot_unrolled4_same_len(row, &z_scratch[..=i]);
+        }
+    }
+
+    /// Draws a Marsaglia–Tsang Gamma(shape, 2.0) variate using precomputed `(d, c)` for `shape >= 1.0`.
+    #[inline]
+    pub(crate) fn gamma_ge1_scale2_precomp(&mut self, d: f64, c: f64) -> f64 {
+        loop {
+            let x = self.standard_normal();
+            let v_base = 1.0 + c * x;
+            if v_base <= 0.0 {
+                continue;
+            }
+            let v = v_base * v_base * v_base;
+            let u = self.next_f64_open();
+            let x2 = x * x;
+            if u < 1.0 - 0.0331 * x2 * x2 {
+                return d * v * 2.0;
+            }
+            if u.ln() < 0.5 * x2 + d * (1.0 - v + v.ln()) {
+                return d * v * 2.0;
+            }
+        }
+    }
+
+    /// Internal zero-validation covariance-matched multivariate Student-$t_\nu$ draw
+    /// using precomputed Cholesky slice and scale factors (`df >= 2.0` -> `shape >= 1.0`).
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    pub(crate) fn multivariate_student_t_fast_into(
+        &mut self,
+        mean: &[f64],
+        chol_slice: &[f64],
+        df: f64,
+        gamma_d: f64,
+        gamma_c: f64,
+        t_num: f64,
+        z_scratch: &mut [f64],
+        out: &mut [f64],
+    ) {
+        let k = mean.len();
+        for slot in z_scratch.iter_mut() {
+            *slot = self.standard_normal();
+        }
+        let u = self.gamma_ge1_scale2_precomp(gamma_d, gamma_c);
+        let scale = t_num / (u / df).sqrt();
+        if k == 3 {
+            let z0 = z_scratch[0];
+            let z1 = z_scratch[1];
+            let z2 = z_scratch[2];
+            out[0] = mean[0] + scale * (chol_slice[0] * z0);
+            out[1] = mean[1] + scale * (chol_slice[3] * z0 + chol_slice[4] * z1);
+            out[2] =
+                mean[2] + scale * (chol_slice[6] * z0 + chol_slice[7] * z1 + chol_slice[8] * z2);
+            return;
+        }
+        for i in 0..k {
+            let row = &chol_slice[i * k..i * k + (i + 1)];
+            out[i] = mean[i] + scale * dot_unrolled4_same_len(row, &z_scratch[..=i]);
+        }
     }
 
     /// Zero-allocation covariance-matched multivariate Student-$t_\nu$ draw writing into `out`

@@ -286,7 +286,6 @@ impl InterbankNetwork {
             }
         }
 
-        let ib_assets = claims.row_sums();
         let tot_assets = match total_assets {
             Some(ta) => {
                 if ta.len() != n {
@@ -298,7 +297,10 @@ impl InterbankNetwork {
                 validate_finite_slice(&ta, "InterbankNetwork::total_assets")?;
                 ta
             }
-            None => (0..n).map(|i| ib_assets[i] + external_assets[i]).collect(),
+            None => {
+                let ib_assets = claims.row_sums();
+                (0..n).map(|i| ib_assets[i] + external_assets[i]).collect()
+            }
         };
 
         let ids = match bank_ids {

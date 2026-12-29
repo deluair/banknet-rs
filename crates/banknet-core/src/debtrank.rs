@@ -270,16 +270,30 @@ pub fn leverage_matrix(network: &InterbankNetwork, cap_at_one: bool) -> Result<M
         }
         let inv_eq = 1.0 / eq;
         let row_off = i * n;
-        for j in 0..n {
-            if i == j {
-                continue;
+        let c_row = &claims_data[row_off..row_off + n];
+        let l_row = &mut lam_data[row_off..row_off + n];
+        let (c_chunks, c_rem) = c_row.as_chunks::<4>();
+        let (l_chunks, l_rem) = l_row.as_chunks_mut::<4>();
+        if cap_at_one {
+            for (cc, lc) in c_chunks.iter().zip(l_chunks.iter_mut()) {
+                for lane in 0..4 {
+                    lc[lane] = (cc[lane] * inv_eq).min(1.0);
+                }
             }
-            let xij = claims_data[row_off + j];
-            if xij > 0.0 {
-                let ratio = xij * inv_eq;
-                lam_data[row_off + j] = if cap_at_one { ratio.min(1.0) } else { ratio };
+            for (&xij, lv) in c_rem.iter().zip(l_rem.iter_mut()) {
+                *lv = (xij * inv_eq).min(1.0);
+            }
+        } else {
+            for (cc, lc) in c_chunks.iter().zip(l_chunks.iter_mut()) {
+                for lane in 0..4 {
+                    lc[lane] = cc[lane] * inv_eq;
+                }
+            }
+            for (&xij, lv) in c_rem.iter().zip(l_rem.iter_mut()) {
+                *lv = xij * inv_eq;
             }
         }
+        l_row[i] = 0.0;
     }
     Ok(lam)
 }
@@ -298,9 +312,7 @@ enum ImpactOperator<'a> {
 
 impl<'a> ImpactOperator<'a> {
     fn from_dense(mat: &'a Matrix) -> Self {
-        let n = mat.nrows();
-        let nnz = mat.count_greater_than(0.0);
-        if n >= 16 && nnz.saturating_mul(4) < n.saturating_mul(n) {
+        if mat.is_sparse_quarter(0.0) {
             Self::Sparse(CsrMatrix::from_dense(mat, 0.0))
         } else {
             Self::Dense(mat)
@@ -308,10 +320,10 @@ impl<'a> ImpactOperator<'a> {
     }
 
     #[inline]
-    fn matvec_into(&self, x: &[f64], out: &mut [f64]) -> Result<()> {
+    fn matvec_nonneg_into(&self, x: &[f64], out: &mut [f64]) -> Result<()> {
         match self {
-            Self::Dense(m) => m.matvec_into(x, out),
-            Self::Sparse(csr) => csr.matvec_into(x, out),
+            Self::Dense(m) => m.matvec_nonneg_into(x, out),
+            Self::Sparse(csr) => csr.matvec_nonneg_into(x, out),
         }
     }
 }
@@ -346,7 +358,11 @@ fn resolve_economic_weights(
 ) -> Result<Vec<f64>> {
     let n = network.num_banks();
     let raw: Vec<f64> = match scheme {
-        EconomicWeight::InterbankAssets => network.interbank_assets(),
+        EconomicWeight::InterbankAssets => {
+            let mut rs = vec![0.0_f64; n];
+            network.claims.row_sums_nonneg_into(&mut rs)?;
+            rs
+        }
         EconomicWeight::TotalAssets => network.total_assets.clone(),
         EconomicWeight::Equity => network.equity.iter().map(|&e| e.max(0.0)).collect(),
         EconomicWeight::Uniform => vec![1.0; n],
@@ -426,19 +442,47 @@ fn propagate_debtrank_workspace(
                 }
                 iterations = t;
                 let mut max_diff = 0.0_f64;
-                for i in 0..n {
-                    let row = &impact_data[i * n..(i + 1) * n];
-                    let mut sum = 0.0_f64;
-                    let mut comp = 0.0_f64;
-                    for &j in &ws.distressed_idx {
-                        neumaier_step(&mut sum, &mut comp, row[j] * ws.h[j]);
+                if ws.distressed_idx.len().saturating_mul(4) >= n {
+                    // Dense active frontier: avoid indirect gathers via contiguous SIMD matvec.
+                    for i in 0..n {
+                        ws.p_h[i] = if ws.state[i] == BattistonState::Distressed {
+                            ws.h[i]
+                        } else {
+                            0.0
+                        };
                     }
-                    let val = (ws.h[i] + (sum + comp)).min(1.0);
-                    let diff = (val - ws.h[i]).abs();
-                    if diff > max_diff {
-                        max_diff = diff;
+                    impact_op.matvec_nonneg_into(&ws.p_h, &mut ws.inc)?;
+                    for i in 0..n {
+                        let val = (ws.h[i] + ws.inc[i]).min(1.0);
+                        let diff = (val - ws.h[i]).abs();
+                        if diff > max_diff {
+                            max_diff = diff;
+                        }
+                        ws.h_next[i] = val;
                     }
-                    ws.h_next[i] = val;
+                } else {
+                    for i in 0..n {
+                        let row = &impact_data[i * n..(i + 1) * n];
+                        let mut acc = [0.0_f64; 4];
+                        let (j_chunks, j_rem) = ws.distressed_idx.as_chunks::<4>();
+                        for jc in j_chunks {
+                            for lane in 0..4 {
+                                let j = jc[lane];
+                                acc[lane] += row[j] * ws.h[j];
+                            }
+                        }
+                        let mut tail = 0.0_f64;
+                        for &j in j_rem {
+                            tail += row[j] * ws.h[j];
+                        }
+                        let inc_i = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + tail;
+                        let val = (ws.h[i] + inc_i).min(1.0);
+                        let diff = (val - ws.h[i]).abs();
+                        if diff > max_diff {
+                            max_diff = diff;
+                        }
+                        ws.h_next[i] = val;
+                    }
                 }
                 let mut any_distressed = false;
                 for i in 0..n {
@@ -477,17 +521,16 @@ fn propagate_debtrank_workspace(
                 iterations = t;
                 match vf {
                     ValuationFunction::Linear => {
-                        for (dst, &hv) in ws.p_h.iter_mut().zip(ws.h.iter()) {
-                            *dst = hv.clamp(0.0, 1.0);
-                        }
+                        // ws.h is invariant in [0, 1]; skip redundant copy into ws.p_h.
+                        impact_op.matvec_nonneg_into(&ws.h, &mut ws.inc)?;
                     }
                     _ => {
                         for (dst, &hv) in ws.p_h.iter_mut().zip(ws.h.iter()) {
                             *dst = vf.eval(hv);
                         }
+                        impact_op.matvec_nonneg_into(&ws.p_h, &mut ws.inc)?;
                     }
                 }
-                impact_op.matvec_into(&ws.p_h, &mut ws.inc)?;
                 let mut max_diff = 0.0_f64;
                 for i in 0..n {
                     let val = (ws.h0[i] + ws.inc[i]).clamp(0.0, 1.0);
@@ -625,27 +668,104 @@ pub fn compute_debtrank(
     }
 
     let weights = resolve_economic_weights(network, &config.weights)?;
-    let lam_uncapped = leverage_matrix(network, false)?;
-    let spectral_radius = if config.compute_spectral_radius {
-        Some(spectral_radius_nonnegative(&lam_uncapped, 1e-12, 5_000)?)
-    } else {
-        None
-    };
-    let impact_matrix = match config.variant {
-        DebtRankVariant::Battiston2012 => leverage_matrix(network, true)?,
-        DebtRankVariant::BardosciaCyclic(_) => lam_uncapped,
-    };
-    let impact_op = ImpactOperator::from_dense(&impact_matrix);
+    let use_parallel_rho = config.compute_spectral_radius
+        && n >= 128
+        && config.num_threads.unwrap_or_else(|| {
+            thread::available_parallelism()
+                .map(std::num::NonZeroUsize::get)
+                .unwrap_or(1)
+        }) > 1;
 
-    propagate_debtrank_inner(
-        network,
-        &impact_matrix,
-        &impact_op,
-        &weights,
-        initial_shock,
-        config,
-        spectral_radius,
-    )
+    match config.variant {
+        DebtRankVariant::Battiston2012 => {
+            let impact_matrix = leverage_matrix(network, true)?;
+            let impact_op = ImpactOperator::from_dense(&impact_matrix);
+            if use_parallel_rho {
+                let lam_uncapped = leverage_matrix(network, false)?;
+                let (rho_res, prop_res) = thread::scope(|scope| {
+                    let h_rho =
+                        scope.spawn(|| spectral_radius_nonnegative(&lam_uncapped, 1e-12, 5_000));
+                    let prop = propagate_debtrank_inner(
+                        network,
+                        &impact_matrix,
+                        &impact_op,
+                        &weights,
+                        initial_shock,
+                        config,
+                        None,
+                    );
+                    let rho = h_rho.join().unwrap_or_else(|_| {
+                        Err(BanknetError::InvalidNetwork {
+                            reason: "worker thread panicked during spectral radius".to_string(),
+                        })
+                    });
+                    (rho, prop)
+                });
+                let mut res = prop_res?;
+                res.spectral_radius = Some(rho_res?);
+                Ok(res)
+            } else {
+                let rho = if config.compute_spectral_radius {
+                    let lam_uncapped = leverage_matrix(network, false)?;
+                    Some(spectral_radius_nonnegative(&lam_uncapped, 1e-12, 5_000)?)
+                } else {
+                    None
+                };
+                propagate_debtrank_inner(
+                    network,
+                    &impact_matrix,
+                    &impact_op,
+                    &weights,
+                    initial_shock,
+                    config,
+                    rho,
+                )
+            }
+        }
+        DebtRankVariant::BardosciaCyclic(_) => {
+            let impact_matrix = leverage_matrix(network, false)?;
+            let impact_op = ImpactOperator::from_dense(&impact_matrix);
+            if use_parallel_rho {
+                let (rho_res, prop_res) = thread::scope(|scope| {
+                    let h_rho =
+                        scope.spawn(|| spectral_radius_nonnegative(&impact_matrix, 1e-12, 5_000));
+                    let prop = propagate_debtrank_inner(
+                        network,
+                        &impact_matrix,
+                        &impact_op,
+                        &weights,
+                        initial_shock,
+                        config,
+                        None,
+                    );
+                    let rho = h_rho.join().unwrap_or_else(|_| {
+                        Err(BanknetError::InvalidNetwork {
+                            reason: "worker thread panicked during spectral radius".to_string(),
+                        })
+                    });
+                    (rho, prop)
+                });
+                let mut res = prop_res?;
+                res.spectral_radius = Some(rho_res?);
+                Ok(res)
+            } else {
+                let rho = if config.compute_spectral_radius {
+                    Some(spectral_radius_nonnegative(&impact_matrix, 1e-12, 5_000)?)
+                } else {
+                    None
+                };
+                propagate_debtrank_inner(
+                    network,
+                    &impact_matrix,
+                    &impact_op,
+                    &weights,
+                    initial_shock,
+                    config,
+                    rho,
+                )
+            }
+        }
+    }
 }
 
 /// Computes the exact local sensitivity Jacobian $\partial h_{\mathcal{U}}^* / \partial h_{\mathcal{U}}(0) = (I_{|\mathcal{U}|} - \Lambda_{\mathcal{U}\mathcal{U}})^{-1}$
@@ -708,15 +828,25 @@ pub fn compute_individual_debtrank_profile(
 
     let n = network.num_banks();
     let weights = resolve_economic_weights(network, &config.weights)?;
-    let lam_uncapped = leverage_matrix(network, false)?;
-    let spectral_radius = if config.compute_spectral_radius {
-        Some(spectral_radius_nonnegative(&lam_uncapped, 1e-12, 5_000)?)
-    } else {
-        None
-    };
-    let impact_matrix = match config.variant {
-        DebtRankVariant::Battiston2012 => leverage_matrix(network, true)?,
-        DebtRankVariant::BardosciaCyclic(_) => lam_uncapped,
+    let (impact_matrix, spectral_radius) = match config.variant {
+        DebtRankVariant::Battiston2012 => {
+            let rho = if config.compute_spectral_radius {
+                let lam_uncapped = leverage_matrix(network, false)?;
+                Some(spectral_radius_nonnegative(&lam_uncapped, 1e-12, 5_000)?)
+            } else {
+                None
+            };
+            (leverage_matrix(network, true)?, rho)
+        }
+        DebtRankVariant::BardosciaCyclic(_) => {
+            let lam_uncapped = leverage_matrix(network, false)?;
+            let rho = if config.compute_spectral_radius {
+                Some(spectral_radius_nonnegative(&lam_uncapped, 1e-12, 5_000)?)
+            } else {
+                None
+            };
+            (lam_uncapped, rho)
+        }
     };
     let impact_op = ImpactOperator::from_dense(&impact_matrix);
 

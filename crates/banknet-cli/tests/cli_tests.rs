@@ -237,8 +237,21 @@ fn cli_bench_on_parity_csv_reports_cold_and_warm_timings() {
     let median_ms: f64 = extract_json_number(&json, "median_ms")
         .parse()
         .expect("parse median_ms");
+    let scale_ms_median: f64 = extract_json_number(&json, "scale_ms_median")
+        .parse()
+        .expect("parse scale_ms_median");
+    let threads_1_ms: f64 = extract_json_number(&json, "threads_1_ms")
+        .parse()
+        .expect("parse threads_1_ms");
+    let threads_n_ms: f64 = extract_json_number(&json, "threads_n_ms")
+        .parse()
+        .expect("parse threads_n_ms");
     assert!(cold_ms > 0.0 && cold_ms.is_finite());
     assert!(median_ms > 0.0 && median_ms.is_finite());
+    assert!(scale_ms_median > 0.0 && scale_ms_median.is_finite());
+    assert!(threads_1_ms > 0.0 && threads_1_ms.is_finite());
+    assert!(threads_n_ms > 0.0 && threads_n_ms.is_finite());
+    assert!(json.contains("\"threads_scaling\":"));
     assert!(json.contains("\"warm_runs_ms\": ["));
     assert!(json.contains("\"key_estimates\":"));
 

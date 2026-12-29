@@ -23,12 +23,12 @@ use banknet_core::io::{
 };
 use banknet_core::linalg::{lu_solve, neumaier_sum, quantile_type7_sorted};
 use banknet_core::{
-    compute_clearing_bounds, compute_clearing_vector, compute_debtrank, leverage_matrix,
-    reconstruct_max_entropy_ras, reconstruct_min_density, run_firesale_linear_glt,
-    run_firesale_scenarios, run_firesale_single, BankPortfolio, ClearingConfig,
-    ClearingEquilibrium, DebtRankConfig, DebtRankVariant, FireSaleConfig, InterbankNetwork,
-    LiquidationRule, Matrix, MinDensConfig, MinDensSelectionMode, NetworkMarginals, RasConfig,
-    RasMode, ScenarioShockSpec, ShockDistribution, ValuationFunction, Xoshiro256PlusPlus,
+    compute_debtrank, leverage_matrix, reconstruct_max_entropy_ras, reconstruct_min_density,
+    run_firesale_linear_glt, run_firesale_scenarios, run_firesale_single, BankPortfolio,
+    ClearingConfig, ClearingContext, ClearingEquilibrium, DebtRankConfig, DebtRankVariant,
+    FireSaleConfig, InterbankNetwork, LiquidationRule, Matrix, MinDensConfig, MinDensSelectionMode,
+    NetworkMarginals, RasConfig, RasMode, ScenarioShockSpec, ShockDistribution, ValuationFunction,
+    Xoshiro256PlusPlus,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -949,7 +949,7 @@ fn run_full_pipeline(
 
     // 1. Max-Entropy RAS reconstruction
     let t0 = Instant::now();
-    let ras = reconstruct_max_entropy_ras(&ds.marginals, &RasConfig::default())
+    let mut ras = reconstruct_max_entropy_ras(&ds.marginals, &RasConfig::default())
         .map_err(|e| e.to_string())?;
     let ras_ms = t0.elapsed().as_secs_f64() * 1_000.0;
 
@@ -961,14 +961,15 @@ fn run_full_pipeline(
         num_threads: params.threads,
         ..MinDensConfig::default()
     };
-    let mindens = reconstruct_min_density(&ds.marginals, &md_cfg).map_err(|e| e.to_string())?;
+    let mut mindens = reconstruct_min_density(&ds.marginals, &md_cfg).map_err(|e| e.to_string())?;
     let mindens_ms = t1.elapsed().as_secs_f64() * 1_000.0;
 
-    // Construct networks (use explicit claims matrix if CSV was already a bilateral matrix, else RAS)
-    let primary_claims = ds
-        .explicit_claims
-        .clone()
-        .unwrap_or_else(|| ras.matrix.clone());
+    // Move reconstructed matrices into networks without 2 MB clones; restore them afterward.
+    let ras_used_as_primary = ds.explicit_claims.is_none();
+    let primary_claims = match &ds.explicit_claims {
+        Some(m) => m.clone(),
+        None => std::mem::replace(&mut ras.matrix, Matrix::zeros(0, 0)),
+    };
     let net_primary = InterbankNetwork::new(
         primary_claims,
         ds.equity.clone(),
@@ -977,8 +978,9 @@ fn run_full_pipeline(
         Some(ds.marginals.bank_ids.clone()),
     )
     .map_err(|e| e.to_string())?;
+    let md_claims = std::mem::replace(&mut mindens.matrix, Matrix::zeros(0, 0));
     let net_mindens = InterbankNetwork::new(
-        mindens.matrix.clone(),
+        md_claims,
         ds.equity.clone(),
         ds.external_assets.clone(),
         Some(ds.total_assets.clone()),
@@ -996,50 +998,80 @@ fn run_full_pipeline(
     };
 
     // 3. DebtRank (Bardoscia 2015 Linear, Bardoscia 2016 Exp(alpha=1), Battiston 2012, MinDens Linear)
+    // Run the 4 independent DebtRank variants concurrently when multiple threads are enabled.
     let t2 = Instant::now();
     let cfg_lin = DebtRankConfig {
         variant: DebtRankVariant::BardosciaCyclic(ValuationFunction::Linear),
         num_threads: params.threads,
         ..DebtRankConfig::default()
     };
-    let debtrank_linear =
-        compute_debtrank(&net_primary, &shock, &cfg_lin).map_err(|e| e.to_string())?;
-
     let cfg_exp = DebtRankConfig {
         variant: DebtRankVariant::BardosciaCyclic(ValuationFunction::Exponential { alpha: 1.0 }),
         compute_spectral_radius: false,
         num_threads: params.threads,
         ..DebtRankConfig::default()
     };
-    let debtrank_exp =
-        compute_debtrank(&net_primary, &shock, &cfg_exp).map_err(|e| e.to_string())?;
-
     let cfg_bat = DebtRankConfig {
         variant: DebtRankVariant::Battiston2012,
         compute_spectral_radius: false,
         num_threads: params.threads,
         ..DebtRankConfig::default()
     };
-    let debtrank_battiston =
-        compute_debtrank(&net_primary, &shock, &cfg_bat).map_err(|e| e.to_string())?;
-
     let cfg_md_lin = DebtRankConfig {
         variant: DebtRankVariant::BardosciaCyclic(ValuationFunction::Linear),
         compute_spectral_radius: params.compute_mindens_rho,
         num_threads: params.threads,
         ..DebtRankConfig::default()
     };
-    let debtrank_mindens_linear =
-        compute_debtrank(&net_mindens, &shock, &cfg_md_lin).map_err(|e| e.to_string())?;
+    let (debtrank_linear, debtrank_exp, debtrank_battiston, debtrank_mindens_linear) =
+        if resolve_threads(params.threads) > 1 && n >= 64 {
+            let (r_lin, r_exp, r_bat, r_md) = thread::scope(|scope| {
+                let h_lin = scope.spawn(|| compute_debtrank(&net_primary, &shock, &cfg_lin));
+                let h_exp = scope.spawn(|| compute_debtrank(&net_primary, &shock, &cfg_exp));
+                let h_bat = scope.spawn(|| compute_debtrank(&net_primary, &shock, &cfg_bat));
+                let h_md = scope.spawn(|| compute_debtrank(&net_mindens, &shock, &cfg_md_lin));
+                let join_err = || "worker thread panicked during DebtRank stage".to_string();
+                (
+                    h_lin.join().unwrap_or_else(|_| {
+                        Err(banknet_core::BanknetError::InvalidNetwork { reason: join_err() })
+                    }),
+                    h_exp.join().unwrap_or_else(|_| {
+                        Err(banknet_core::BanknetError::InvalidNetwork { reason: join_err() })
+                    }),
+                    h_bat.join().unwrap_or_else(|_| {
+                        Err(banknet_core::BanknetError::InvalidNetwork { reason: join_err() })
+                    }),
+                    h_md.join().unwrap_or_else(|_| {
+                        Err(banknet_core::BanknetError::InvalidNetwork { reason: join_err() })
+                    }),
+                )
+            });
+            (
+                r_lin.map_err(|e| e.to_string())?,
+                r_exp.map_err(|e| e.to_string())?,
+                r_bat.map_err(|e| e.to_string())?,
+                r_md.map_err(|e| e.to_string())?,
+            )
+        } else {
+            (
+                compute_debtrank(&net_primary, &shock, &cfg_lin).map_err(|e| e.to_string())?,
+                compute_debtrank(&net_primary, &shock, &cfg_exp).map_err(|e| e.to_string())?,
+                compute_debtrank(&net_primary, &shock, &cfg_bat).map_err(|e| e.to_string())?,
+                compute_debtrank(&net_mindens, &shock, &cfg_md_lin).map_err(|e| e.to_string())?,
+            )
+        };
     let debtrank_ms = t2.elapsed().as_secs_f64() * 1_000.0;
 
     // 4. Clearing payments: Eisenberg-Noe (1,1) + Rogers-Veraart (alpha, beta) greatest/least bounds
+    // Precompute Pi^T once via ClearingContext (exact parity with Python oracle).
     let t3 = Instant::now();
-    let clearing_en = compute_clearing_vector(&net_primary, &ClearingConfig::eisenberg_noe())
+    let clr_ctx = ClearingContext::new(&net_primary).map_err(|e| e.to_string())?;
+    let clearing_en = clr_ctx
+        .solve(&net_primary, &ClearingConfig::eisenberg_noe())
         .map_err(|e| e.to_string())?;
-    let clearing_rv_bounds =
-        compute_clearing_bounds(&net_primary, params.alpha, params.beta, 1e-12)
-            .map_err(|e| e.to_string())?;
+    let clearing_rv_bounds = clr_ctx
+        .solve_bounds(&net_primary, params.alpha, params.beta, 1e-12)
+        .map_err(|e| e.to_string())?;
     let clearing_ms = t3.elapsed().as_secs_f64() * 1_000.0;
 
     // 5. Fire-sale cascades: GLT analytical + dynamic single + pecking order + multi-core MC
@@ -1081,6 +1113,11 @@ fn run_full_pipeline(
     let firesale_mc = run_firesale_scenarios(&ds.portfolio, &FireSaleConfig::default(), &spec)
         .map_err(|e| e.to_string())?;
     let firesale_mc_ms = t5.elapsed().as_secs_f64() * 1_000.0;
+
+    if ras_used_as_primary {
+        ras.matrix = net_primary.claims;
+    }
+    mindens.matrix = net_mindens.claims;
 
     let total_ms = t_total.elapsed().as_secs_f64() * 1_000.0;
     Ok(FullPipelineOutput {
@@ -1754,6 +1791,42 @@ fn run_bench(args: &[String]) -> Result<(), String> {
         .fold(f64::NEG_INFINITY, f64::max);
     let mean_ms = neumaier_sum(&warm_totals) / (warm_totals.len() as f64);
 
+    // Measure explicit 1-vs-N thread scaling on the exact same loaded dataset.
+    let active_threads = resolve_threads(threads);
+    let (threads_1_ms, threads_n, threads_n_ms) = if active_threads == 1 {
+        let auto_threads = resolve_threads(None);
+        if auto_threads > 1 {
+            let n_params = PipelineParams {
+                threads: Some(auto_threads),
+                ..params
+            };
+            let mut n_totals = Vec::with_capacity(runs);
+            for _ in 0..runs {
+                let out = run_full_pipeline(&ds, &n_params)?;
+                n_totals.push(out.timings.total_ms);
+            }
+            (median_ms, auto_threads, median_of(&n_totals)?)
+        } else {
+            (median_ms, 1, median_ms)
+        }
+    } else {
+        let one_params = PipelineParams {
+            threads: Some(1),
+            ..params
+        };
+        let mut one_totals = Vec::with_capacity(runs);
+        for _ in 0..runs {
+            let out = run_full_pipeline(&ds, &one_params)?;
+            one_totals.push(out.timings.total_ms);
+        }
+        (median_of(&one_totals)?, active_threads, median_ms)
+    };
+    let thread_speedup_x = if threads_n_ms > 0.0 {
+        threads_1_ms / threads_n_ms
+    } else {
+        1.0
+    };
+
     let av = &last_out.firesale_mc.aggregate_vulnerability;
     let json = format!(
         "{{\n\
@@ -1769,6 +1842,13 @@ fn run_bench(args: &[String]) -> Result<(), String> {
   \"load_ms\": {},\n\
   \"cold_ms\": {},\n\
   \"median_ms\": {},\n\
+  \"scale_ms_median\": {},\n\
+  \"threads_scaling\": {{\n\
+    \"threads_1_ms\": {},\n\
+    \"threads_n\": {threads_n},\n\
+    \"threads_n_ms\": {},\n\
+    \"speedup_x\": {}\n\
+  }},\n\
   \"mean_ms\": {},\n\
   \"min_ms\": {},\n\
   \"max_ms\": {},\n\
@@ -1802,10 +1882,14 @@ fn run_bench(args: &[String]) -> Result<(), String> {
         ds.marginals.len(),
         ds.portfolio.num_banks(),
         last_out.firesale_mc.num_scenarios,
-        resolve_threads(threads),
+        active_threads,
         json_f64(load_ms),
         json_f64(cold_ms),
         json_f64(median_ms),
+        json_f64(median_ms),
+        json_f64(threads_1_ms),
+        json_f64(threads_n_ms),
+        json_f64(thread_speedup_x),
         json_f64(mean_ms),
         json_f64(min_ms),
         json_f64(max_ms),
@@ -2086,8 +2170,10 @@ fn run_clearing(args: &[String]) -> Result<(), String> {
     let out_json = find_flag(args, "--output");
 
     if has_flag(args, "--bounds") {
-        let bounds =
-            compute_clearing_bounds(&network, alpha, beta, 1e-12).map_err(|e| e.to_string())?;
+        let ctx = ClearingContext::new(&network).map_err(|e| e.to_string())?;
+        let bounds = ctx
+            .solve_bounds(&network, alpha, beta, 1e-12)
+            .map_err(|e| e.to_string())?;
         emit_output(&clearing_bounds_to_json(&bounds), out_json)
     } else {
         let cfg = ClearingConfig {
@@ -2096,7 +2182,8 @@ fn run_clearing(args: &[String]) -> Result<(), String> {
             equilibrium: ClearingEquilibrium::Greatest,
             ..ClearingConfig::default()
         };
-        let res = compute_clearing_vector(&network, &cfg).map_err(|e| e.to_string())?;
+        let ctx = ClearingContext::new(&network).map_err(|e| e.to_string())?;
+        let res = ctx.solve(&network, &cfg).map_err(|e| e.to_string())?;
         emit_output(&clearing_result_to_json(&res), out_json)
     }
 }

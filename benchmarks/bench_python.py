@@ -1144,6 +1144,7 @@ def main() -> None:
         "seed": args.seed,
         "alpha": args.alpha,
         "beta": args.beta,
+        "scale_ms_median": float(scale_res["median_ms"]),
         "parity": compact(parity_res),
         "scale": compact(scale_res),
     }

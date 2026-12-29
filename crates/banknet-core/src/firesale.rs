@@ -793,6 +793,280 @@ struct CascadeScalars {
     rounds_executed: usize,
 }
 
+/// Specialized register-resident zero-allocation dynamic cascade kernel for `k == 3`
+/// and `LiquidationRule::Proportional` (eliminating `x_tilde`, `active`, `defaulted`, and
+/// `round_sales` memory traffic during Monte Carlo runs).
+#[inline]
+fn run_firesale_workspace_k3_prop(
+    portfolio: &BankPortfolio,
+    base: &FireSaleBase,
+    shock: &[f64],
+    config: &FireSaleConfig,
+    ws: &mut FireSaleWorkspace,
+) -> CascadeScalars {
+    let n = portfolio.num_banks();
+    let lam_def = config.default_liquidation_fraction;
+    let del_only = config.deleveraging_only;
+    let is_linear = matches!(config.price_impact_model, PriceImpactModel::Linear);
+    let ell0 = portfolio.price_impact[0];
+    let ell1 = portfolio.price_impact[1];
+    let ell2 = portfolio.price_impact[2];
+
+    ws.holdings.copy_from_slice(&base.init_holdings);
+    ws.debt.copy_from_slice(&base.init_debt);
+    ws.equity.copy_from_slice(&portfolio.equity);
+
+    let mut f0 = shock[0];
+    let mut f1 = shock[1];
+    let mut f2 = shock[2];
+
+    let mut direct_equity_loss = 0.0_f64;
+    let mut spillover_equity_loss = 0.0_f64;
+    let mut cum_defaults = 0usize;
+    let mut rounds_executed = 0usize;
+
+    let (h_rows, _) = ws.holdings.as_chunks_mut::<3>();
+    let debt = &mut ws.debt[..n];
+    let equity = &mut ws.equity[..n];
+    let b_target = &base.b_target[..n];
+
+    for round in 0..config.max_rounds {
+        rounds_executed = round + 1;
+        let op0 = 1.0 + f0;
+        let op1 = 1.0 + f1;
+        let op2 = 1.0 + f2;
+
+        let mut phi0 = 0.0_f64;
+        let mut phi1 = 0.0_f64;
+        let mut phi2 = 0.0_f64;
+        let mut c0 = 0.0_f64;
+        let mut c1 = 0.0_f64;
+        let mut c2 = 0.0_f64;
+        let mut round_eq_loss = 0.0_f64;
+        let mut round_eq_comp = 0.0_f64;
+
+        if del_only && f0 <= 0.0 && f1 <= 0.0 && f2 <= 0.0 {
+            // Same-sign fast path: all flows <= 0 and all equity losses >= 0 (zero cancellation).
+            for i in 0..n {
+                let ei = equity[i];
+                if ei <= 0.0 {
+                    continue;
+                }
+                let h = &mut h_rows[i];
+                let h0 = h[0];
+                let h1 = h[1];
+                let h2 = h[2];
+                let de_i = (h0 * f0 + h1 * f1) + h2 * f2;
+                let xt0 = (h0 * op0).max(0.0);
+                let xt1 = (h1 * op1).max(0.0);
+                let xt2 = (h2 * op2).max(0.0);
+                let illiquid_i = (xt0 + xt1) + xt2;
+                let e_tilde = ei + de_i;
+
+                if e_tilde <= 0.0 {
+                    round_eq_loss += ei;
+                    phi0 -= lam_def * xt0;
+                    phi1 -= lam_def * xt1;
+                    phi2 -= lam_def * xt2;
+                    h[0] = 0.0;
+                    h[1] = 0.0;
+                    h[2] = 0.0;
+                    equity[i] = 0.0;
+                    debt[i] = 0.0;
+                    cum_defaults += 1;
+                } else {
+                    round_eq_loss -= de_i;
+                    let di = debt[i];
+                    let raw_s = di - b_target[i] * e_tilde;
+                    let s_i = if illiquid_i <= 0.0 {
+                        0.0
+                    } else {
+                        raw_s.max(0.0).min(illiquid_i)
+                    };
+                    if s_i > 0.0 {
+                        let scale = -s_i / illiquid_i;
+                        let fl0 = scale * xt0;
+                        let fl1 = scale * xt1;
+                        let fl2 = scale * xt2;
+                        phi0 += fl0;
+                        phi1 += fl1;
+                        phi2 += fl2;
+                        h[0] = (xt0 + fl0).max(0.0);
+                        h[1] = (xt1 + fl1).max(0.0);
+                        h[2] = (xt2 + fl2).max(0.0);
+                    } else {
+                        h[0] = xt0;
+                        h[1] = xt1;
+                        h[2] = xt2;
+                    }
+                    debt[i] = (di - s_i).max(0.0);
+                    equity[i] = e_tilde;
+                }
+            }
+        } else if del_only {
+            // Exogenous round may have mixed-sign shocks; flows are still strictly <= 0.
+            for i in 0..n {
+                let ei = equity[i];
+                if ei <= 0.0 {
+                    continue;
+                }
+                let h = &mut h_rows[i];
+                let h0 = h[0];
+                let h1 = h[1];
+                let h2 = h[2];
+                let de_i = (h0 * f0 + h1 * f1) + h2 * f2;
+                let xt0 = (h0 * op0).max(0.0);
+                let xt1 = (h1 * op1).max(0.0);
+                let xt2 = (h2 * op2).max(0.0);
+                let illiquid_i = (xt0 + xt1) + xt2;
+                let e_tilde = ei + de_i;
+
+                if e_tilde <= 0.0 {
+                    neumaier_step(&mut round_eq_loss, &mut round_eq_comp, ei);
+                    phi0 -= lam_def * xt0;
+                    phi1 -= lam_def * xt1;
+                    phi2 -= lam_def * xt2;
+                    h[0] = 0.0;
+                    h[1] = 0.0;
+                    h[2] = 0.0;
+                    equity[i] = 0.0;
+                    debt[i] = 0.0;
+                    cum_defaults += 1;
+                } else {
+                    neumaier_step(&mut round_eq_loss, &mut round_eq_comp, -de_i);
+                    let di = debt[i];
+                    let raw_s = di - b_target[i] * e_tilde;
+                    let s_i = if illiquid_i <= 0.0 {
+                        0.0
+                    } else {
+                        raw_s.max(0.0).min(illiquid_i)
+                    };
+                    if s_i > 0.0 {
+                        let scale = -s_i / illiquid_i;
+                        let fl0 = scale * xt0;
+                        let fl1 = scale * xt1;
+                        let fl2 = scale * xt2;
+                        phi0 += fl0;
+                        phi1 += fl1;
+                        phi2 += fl2;
+                        h[0] = (xt0 + fl0).max(0.0);
+                        h[1] = (xt1 + fl1).max(0.0);
+                        h[2] = (xt2 + fl2).max(0.0);
+                    } else {
+                        h[0] = xt0;
+                        h[1] = xt1;
+                        h[2] = xt2;
+                    }
+                    debt[i] = (di - s_i).max(0.0);
+                    equity[i] = e_tilde;
+                }
+            }
+        } else {
+            for i in 0..n {
+                let ei = equity[i];
+                if ei <= 0.0 {
+                    continue;
+                }
+                let h = &mut h_rows[i];
+                let h0 = h[0];
+                let h1 = h[1];
+                let h2 = h[2];
+                let de_i = (h0 * f0 + h1 * f1) + h2 * f2;
+                let xt0 = (h0 * op0).max(0.0);
+                let xt1 = (h1 * op1).max(0.0);
+                let xt2 = (h2 * op2).max(0.0);
+                let illiquid_i = (xt0 + xt1) + xt2;
+                let e_tilde = ei + de_i;
+
+                if e_tilde <= 0.0 {
+                    neumaier_step(&mut round_eq_loss, &mut round_eq_comp, ei);
+                    neumaier_step(&mut phi0, &mut c0, -lam_def * xt0);
+                    neumaier_step(&mut phi1, &mut c1, -lam_def * xt1);
+                    neumaier_step(&mut phi2, &mut c2, -lam_def * xt2);
+                    h[0] = 0.0;
+                    h[1] = 0.0;
+                    h[2] = 0.0;
+                    equity[i] = 0.0;
+                    debt[i] = 0.0;
+                    cum_defaults += 1;
+                } else {
+                    neumaier_step(&mut round_eq_loss, &mut round_eq_comp, -de_i);
+                    let di = debt[i];
+                    let raw_s = di - b_target[i] * e_tilde;
+                    let s_i = if illiquid_i <= 0.0 {
+                        0.0
+                    } else {
+                        raw_s.min(illiquid_i)
+                    };
+                    if s_i != 0.0 {
+                        let scale = -s_i / illiquid_i;
+                        let fl0 = scale * xt0;
+                        let fl1 = scale * xt1;
+                        let fl2 = scale * xt2;
+                        neumaier_step(&mut phi0, &mut c0, fl0);
+                        neumaier_step(&mut phi1, &mut c1, fl1);
+                        neumaier_step(&mut phi2, &mut c2, fl2);
+                        h[0] = (xt0 + fl0).max(0.0);
+                        h[1] = (xt1 + fl1).max(0.0);
+                        h[2] = (xt2 + fl2).max(0.0);
+                    } else {
+                        h[0] = xt0;
+                        h[1] = xt1;
+                        h[2] = xt2;
+                    }
+                    debt[i] = (di - s_i).max(0.0);
+                    equity[i] = e_tilde;
+                }
+            }
+        }
+
+        let r_eq_loss = round_eq_loss + round_eq_comp;
+        if round == 0 {
+            direct_equity_loss = r_eq_loss;
+        } else {
+            spillover_equity_loss += r_eq_loss;
+        }
+
+        let p0 = phi0 + c0;
+        let p1 = phi1 + c1;
+        let p2 = phi2 + c2;
+        if is_linear {
+            f0 = (ell0 * p0).max(-1.0);
+            f1 = (ell1 * p1).max(-1.0);
+            f2 = (ell2 * p2).max(-1.0);
+        } else {
+            f0 = (ell0 * p0).exp_m1();
+            f1 = (ell1 * p1).exp_m1();
+            f2 = (ell2 * p2).exp_m1();
+        }
+        let max_f = f0.abs().max(f1.abs()).max(f2.abs());
+        if max_f <= config.tol {
+            break;
+        }
+    }
+
+    let total_equity_loss = direct_equity_loss + spillover_equity_loss;
+    let aggregate_vulnerability = spillover_equity_loss / base.e_tot;
+    let total_equity_loss_fraction = total_equity_loss / base.e_tot;
+    let amplification_ratio = if direct_equity_loss.abs() > 1e-15 {
+        spillover_equity_loss / direct_equity_loss
+    } else {
+        0.0
+    };
+
+    CascadeScalars {
+        direct_equity_loss,
+        spillover_equity_loss,
+        total_equity_loss,
+        aggregate_vulnerability,
+        total_equity_loss_fraction,
+        amplification_ratio,
+        total_asset_sales: 0.0,
+        num_defaults: cum_defaults,
+        rounds_executed,
+    }
+}
+
 /// Zero-allocation dynamic fire-sale cascade kernel operating directly on `ws`.
 /// After return, `ws.equity` holds final bank equities and `ws.defaulted` holds default flags.
 fn run_firesale_workspace(
@@ -1085,16 +1359,15 @@ fn summarize_scenario_metric(
         // O(S) quickselect partition at 95% quantile lower index + sort only the 5% upper tail
         // yields bit-for-bit identical VaR_95 and ES_95 to sorting the entire slice.
         let tail_lo = ((0.95 * ((s - 1) as f64)).floor() as usize).min(s - 1);
-        let cmp = |a: &f64, b: &f64| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal);
 
         for _ in 0..bootstrap_resamples {
             for slot in &mut resample {
-                let idx = rng.next_usize_bounded(s)?;
+                let idx = rng.next_usize_bounded_unchecked(s);
                 *slot = values[idx];
             }
             b_means.push(neumaier_sum(&resample) * inv_s);
-            let (_, _, right) = resample.select_nth_unstable_by(tail_lo, cmp);
-            right.sort_by(cmp);
+            let (_, _, right) = resample.select_nth_unstable_by(tail_lo, f64::total_cmp);
+            right.sort_by(f64::total_cmp);
             b_var95.push(quantile_type7_sorted(&resample, 0.95)?);
             b_es95.push(expected_shortfall_sorted(&resample, 0.95)?);
         }
@@ -1174,12 +1447,16 @@ pub fn run_firesale_scenarios(
             mean: &'a [f64],
             chol: Matrix,
             df: f64,
+            gamma_d: f64,
+            gamma_c: f64,
+            t_num: f64,
         },
         Explicit(&'a [Vec<f64>]),
     }
 
     let (num_scenarios, gen) = match &spec.distribution {
         ShockDistribution::MultivariateNormal { mean, covariance } => {
+            validate_finite_slice(mean, "multivariate_normal::mean")?;
             let chol = cholesky_lower(covariance)?;
             (spec.num_scenarios, PreparedGenerator::Normal { mean, chol })
         }
@@ -1188,13 +1465,21 @@ pub fn run_firesale_scenarios(
             covariance,
             df,
         } => {
+            validate_finite_slice(mean, "multivariate_student_t::mean")?;
             let chol = cholesky_lower(covariance)?;
+            let shape = 0.5 * *df;
+            let gamma_d = shape - (1.0 / 3.0);
+            let gamma_c = 1.0 / (9.0 * gamma_d).sqrt();
+            let t_num = ((*df - 2.0) / *df).sqrt();
             (
                 spec.num_scenarios,
                 PreparedGenerator::StudentT {
                     mean,
                     chol,
                     df: *df,
+                    gamma_d,
+                    gamma_c,
+                    t_num,
                 },
             )
         }
@@ -1202,6 +1487,8 @@ pub fn run_firesale_scenarios(
             (scenarios.len(), PreparedGenerator::Explicit(scenarios))
         }
     };
+
+    let use_k3_fast = k == 3 && matches!(config.liquidation_rule, LiquidationRule::Proportional);
 
     let threads_used = spec
         .num_threads
@@ -1236,28 +1523,38 @@ pub fn run_firesale_scenarios(
                         PreparedGenerator::Normal { mean, chol } => {
                             let mut rng =
                                 Xoshiro256PlusPlus::from_stream(spec.master_seed, s as u64);
-                            rng.multivariate_normal_into(
+                            rng.multivariate_normal_fast_into(
                                 mean,
-                                chol,
+                                chol.as_slice(),
                                 &mut ws.z_scratch,
                                 &mut ws.shock_buf,
-                            )?;
+                            );
                             for v in &mut ws.shock_buf {
                                 if *v < spec.min_return_floor {
                                     *v = spec.min_return_floor;
                                 }
                             }
                         }
-                        PreparedGenerator::StudentT { mean, chol, df } => {
+                        PreparedGenerator::StudentT {
+                            mean,
+                            chol,
+                            df,
+                            gamma_d,
+                            gamma_c,
+                            t_num,
+                        } => {
                             let mut rng =
                                 Xoshiro256PlusPlus::from_stream(spec.master_seed, s as u64);
-                            rng.multivariate_student_t_into(
+                            rng.multivariate_student_t_fast_into(
                                 mean,
-                                chol,
+                                chol.as_slice(),
                                 *df,
+                                *gamma_d,
+                                *gamma_c,
+                                *t_num,
                                 &mut ws.z_scratch,
                                 &mut ws.shock_buf,
-                            )?;
+                            );
                             for v in &mut ws.shock_buf {
                                 if *v < spec.min_return_floor {
                                     *v = spec.min_return_floor;
@@ -1280,7 +1577,16 @@ pub fn run_firesale_scenarios(
                     }
 
                     // Run zero-allocation dynamic cascade using ws.shock_buf as initial shock
-                    let sc = run_firesale_workspace_from_buf(portfolio, base_ref, config, &mut ws);
+                    let sc = if use_k3_fast {
+                        let shock_buf = std::mem::take(&mut ws.shock_buf);
+                        let res = run_firesale_workspace_k3_prop(
+                            portfolio, base_ref, &shock_buf, config, &mut ws,
+                        );
+                        ws.shock_buf = shock_buf;
+                        res
+                    } else {
+                        run_firesale_workspace_from_buf(portfolio, base_ref, config, &mut ws)
+                    };
                     records.push((
                         s,
                         sc.aggregate_vulnerability,
@@ -1289,9 +1595,10 @@ pub fn run_firesale_scenarios(
                         sc.amplification_ratio,
                     ));
                     for i in 0..n {
+                        let eq_final = ws.equity[i];
                         bank_loss_sum[i] +=
-                            (portfolio.equity[i] - ws.equity[i]) * base_ref.inv_equity[i];
-                        if ws.defaulted[i] {
+                            (portfolio.equity[i] - eq_final) * base_ref.inv_equity[i];
+                        if eq_final <= 0.0 {
                             bank_default_count[i] += 1;
                         }
                     }

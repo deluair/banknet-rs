@@ -6,144 +6,91 @@
 
 use crate::error::{BanknetError, Result};
 
-/// Single-step Kahan–Babuška–Neumaier accumulator update.
-#[inline]
-pub(crate) fn neumaier_step(sum: &mut f64, c: &mut f64, x: f64) {
+/// Branchless exact Knuth/Møller TwoSum accumulator update (zero branches, auto-vectorizable).
+#[inline(always)]
+pub(crate) fn two_sum_step(sum: &mut f64, c: &mut f64, x: f64) {
     let s = *sum;
     let t = s + x;
-    if s.abs() >= x.abs() {
-        *c += (s - t) + x;
-    } else {
-        *c += (x - t) + s;
-    }
+    let v = t - s;
+    *c += (s - (t - v)) + (x - v);
     *sum = t;
 }
 
+/// Single-step Kahan–Babuška–Neumaier accumulator update (implemented via branchless TwoSum).
+#[inline(always)]
+pub(crate) fn neumaier_step(sum: &mut f64, c: &mut f64, x: f64) {
+    two_sum_step(sum, c, x);
+}
+
 /// Kahan–Babuška–Neumaier compensated summation of a slice of `f64` values,
-/// using 4x unrolled independent compensated lanes for SIMD / superscalar throughput
+/// using 4x unrolled branchless TwoSum lanes for SIMD / superscalar throughput
 /// on Apple Silicon NEON and x86_64 AVX2 without sacrificing $O(\varepsilon_{\text{mach}})$ accuracy.
 #[must_use]
 pub fn neumaier_sum(values: &[f64]) -> f64 {
-    let mut s0 = 0.0_f64;
-    let mut s1 = 0.0_f64;
-    let mut s2 = 0.0_f64;
-    let mut s3 = 0.0_f64;
-    let mut c0 = 0.0_f64;
-    let mut c1 = 0.0_f64;
-    let mut c2 = 0.0_f64;
-    let mut c3 = 0.0_f64;
+    let mut s = [0.0_f64; 4];
+    let mut c = [0.0_f64; 4];
 
     let (chunks, rem) = values.as_chunks::<4>();
-    for &[x0, x1, x2, x3] in chunks {
-        let t0 = s0 + x0;
-        c0 += if s0.abs() >= x0.abs() {
-            (s0 - t0) + x0
-        } else {
-            (x0 - t0) + s0
-        };
-        s0 = t0;
-
-        let t1 = s1 + x1;
-        c1 += if s1.abs() >= x1.abs() {
-            (s1 - t1) + x1
-        } else {
-            (x1 - t1) + s1
-        };
-        s1 = t1;
-
-        let t2 = s2 + x2;
-        c2 += if s2.abs() >= x2.abs() {
-            (s2 - t2) + x2
-        } else {
-            (x2 - t2) + s2
-        };
-        s2 = t2;
-
-        let t3 = s3 + x3;
-        c3 += if s3.abs() >= x3.abs() {
-            (s3 - t3) + x3
-        } else {
-            (x3 - t3) + s3
-        };
-        s3 = t3;
+    for chunk in chunks {
+        for lane in 0..4 {
+            let x = chunk[lane];
+            let sl = s[lane];
+            let t = sl + x;
+            let v = t - sl;
+            c[lane] += (sl - (t - v)) + (x - v);
+            s[lane] = t;
+        }
     }
 
     let mut sum = 0.0_f64;
-    let mut c = 0.0_f64;
-    neumaier_step(&mut sum, &mut c, s0);
-    neumaier_step(&mut sum, &mut c, s1);
-    neumaier_step(&mut sum, &mut c, s2);
-    neumaier_step(&mut sum, &mut c, s3);
+    let mut comp = 0.0_f64;
+    two_sum_step(&mut sum, &mut comp, s[0]);
+    two_sum_step(&mut sum, &mut comp, s[1]);
+    two_sum_step(&mut sum, &mut comp, s[2]);
+    two_sum_step(&mut sum, &mut comp, s[3]);
     for &x in rem {
-        neumaier_step(&mut sum, &mut c, x);
+        two_sum_step(&mut sum, &mut comp, x);
     }
-    (sum + c) + ((c0 + c1) + (c2 + c3))
+    (sum + comp) + ((c[0] + c[1]) + (c[2] + c[3]))
 }
 
-/// Internal unchecked-length 4x unrolled Neumaier dot product (callers guarantee `a.len() == b.len()`).
+/// Internal unchecked-length 4x unrolled branchless TwoSum dot product (callers guarantee `a.len() == b.len()`).
 #[inline]
 pub(crate) fn dot_compensated_same_len(a: &[f64], b: &[f64]) -> f64 {
-    let mut s0 = 0.0_f64;
-    let mut s1 = 0.0_f64;
-    let mut s2 = 0.0_f64;
-    let mut s3 = 0.0_f64;
-    let mut c0 = 0.0_f64;
-    let mut c1 = 0.0_f64;
-    let mut c2 = 0.0_f64;
-    let mut c3 = 0.0_f64;
+    let mut s = [0.0_f64; 4];
+    let mut c = [0.0_f64; 4];
 
     let (a_chunks, a_rem) = a.as_chunks::<4>();
     let (b_chunks, b_rem) = b.as_chunks::<4>();
 
-    for (&[a0, a1, a2, a3], &[b0, b1, b2, b3]) in a_chunks.iter().zip(b_chunks.iter()) {
-        let p0 = a0 * b0;
-        let p1 = a1 * b1;
-        let p2 = a2 * b2;
-        let p3 = a3 * b3;
-
-        let t0 = s0 + p0;
-        c0 += if s0.abs() >= p0.abs() {
-            (s0 - t0) + p0
-        } else {
-            (p0 - t0) + s0
-        };
-        s0 = t0;
-
-        let t1 = s1 + p1;
-        c1 += if s1.abs() >= p1.abs() {
-            (s1 - t1) + p1
-        } else {
-            (p1 - t1) + s1
-        };
-        s1 = t1;
-
-        let t2 = s2 + p2;
-        c2 += if s2.abs() >= p2.abs() {
-            (s2 - t2) + p2
-        } else {
-            (p2 - t2) + s2
-        };
-        s2 = t2;
-
-        let t3 = s3 + p3;
-        c3 += if s3.abs() >= p3.abs() {
-            (s3 - t3) + p3
-        } else {
-            (p3 - t3) + s3
-        };
-        s3 = t3;
+    for (ac, bc) in a_chunks.iter().zip(b_chunks.iter()) {
+        for lane in 0..4 {
+            let p = ac[lane] * bc[lane];
+            let sl = s[lane];
+            let t = sl + p;
+            let v = t - sl;
+            c[lane] += (sl - (t - v)) + (p - v);
+            s[lane] = t;
+        }
     }
 
     let mut sum = 0.0_f64;
-    let mut c = 0.0_f64;
-    neumaier_step(&mut sum, &mut c, s0);
-    neumaier_step(&mut sum, &mut c, s1);
-    neumaier_step(&mut sum, &mut c, s2);
-    neumaier_step(&mut sum, &mut c, s3);
+    let mut comp = 0.0_f64;
+    two_sum_step(&mut sum, &mut comp, s[0]);
+    two_sum_step(&mut sum, &mut comp, s[1]);
+    two_sum_step(&mut sum, &mut comp, s[2]);
+    two_sum_step(&mut sum, &mut comp, s[3]);
     for (&x, &y) in a_rem.iter().zip(b_rem.iter()) {
-        neumaier_step(&mut sum, &mut c, x * y);
+        two_sum_step(&mut sum, &mut comp, x * y);
     }
-    (sum + c) + ((c0 + c1) + (c2 + c3))
+    (sum + comp) + ((c[0] + c[1]) + (c[2] + c[3]))
+}
+
+/// Internal fast 4x unrolled dot product for validated nonnegative inputs (`a[i] >= 0, b[i] >= 0`),
+/// where catastrophic cancellation cannot occur.
+#[inline]
+pub(crate) fn dot_nonneg_same_len(a: &[f64], b: &[f64]) -> f64 {
+    dot_unrolled4_same_len(a, b)
 }
 
 /// Fast 4x unrolled inner product $\sum_{i=0}^{n-1} a_i b_i$ using four independent SIMD FMA
@@ -648,15 +595,30 @@ impl Matrix {
         self.data.get(r * self.cols + c).copied().unwrap_or(0.0)
     }
 
-    /// Returns the transpose $A^\top$.
+    /// Returns the transpose $A^\top$ using a cache-blocked 32x32 tiled kernel.
     #[must_use]
     pub fn transpose(&self) -> Self {
+        const TILE: usize = 32;
         let mut out = Self::zeros(self.cols, self.rows);
-        for r in 0..self.rows {
-            let row_off = r * self.cols;
-            for c in 0..self.cols {
-                out.data[c * self.rows + r] = self.data[row_off + c];
+        let rows = self.rows;
+        let cols = self.cols;
+        let src = &self.data;
+        let dst = &mut out.data;
+        let mut r0 = 0usize;
+        while r0 < rows {
+            let r_end = (r0 + TILE).min(rows);
+            let mut c0 = 0usize;
+            while c0 < cols {
+                let c_end = (c0 + TILE).min(cols);
+                for r in r0..r_end {
+                    let src_off = r * cols;
+                    for c in c0..c_end {
+                        dst[c * rows + r] = src[src_off + c];
+                    }
+                }
+                c0 += TILE;
             }
+            r0 += TILE;
         }
         out
     }
@@ -667,6 +629,37 @@ impl Matrix {
         let mut out = vec![0.0_f64; self.rows];
         let _ = self.row_sums_into(&mut out);
         out
+    }
+
+    /// Zero-allocation row sums $(A\mathbf{1})_i$ for nonnegative matrices (`A >= 0`),
+    /// using 4-lane FMA-friendly accumulators with zero compensation branches.
+    ///
+    /// # Errors
+    /// Returns [`BanknetError::DimensionMismatch`] if `out.len() != self.nrows()`.
+    pub fn row_sums_nonneg_into(&self, out: &mut [f64]) -> Result<()> {
+        if out.len() != self.rows {
+            return Err(BanknetError::DimensionMismatch {
+                expected: format!("output length {}", self.rows),
+                actual: format!("{}", out.len()),
+            });
+        }
+        let cols = self.cols;
+        for (r, slot) in out.iter_mut().enumerate() {
+            let row = &self.data[r * cols..(r + 1) * cols];
+            let mut acc = [0.0_f64; 4];
+            let (chunks, rem) = row.as_chunks::<4>();
+            for chunk in chunks {
+                for lane in 0..4 {
+                    acc[lane] += chunk[lane];
+                }
+            }
+            let mut tail = 0.0_f64;
+            for &x in rem {
+                tail += x;
+            }
+            *slot = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + tail;
+        }
+        Ok(())
     }
 
     /// Writes row sums $(A\mathbf{1})_i$ into a pre-allocated buffer `out` (zero allocation).
@@ -696,6 +689,35 @@ impl Matrix {
         sums
     }
 
+    /// Zero-allocation column sums $(A^\top \mathbf{1})_j$ for nonnegative matrices (`A >= 0`),
+    /// using 4-lane FMA-friendly accumulators with zero compensation branches.
+    ///
+    /// # Errors
+    /// Returns [`BanknetError::DimensionMismatch`] if `sums.len() != ncols`.
+    pub fn col_sums_nonneg_into(&self, sums: &mut [f64]) -> Result<()> {
+        if sums.len() != self.cols {
+            return Err(BanknetError::DimensionMismatch {
+                expected: format!("sums length {}", self.cols),
+                actual: format!("{}", sums.len()),
+            });
+        }
+        sums.fill(0.0);
+        for r in 0..self.rows {
+            let row = &self.data[r * self.cols..(r + 1) * self.cols];
+            let (s_chunks, s_rem) = sums.as_chunks_mut::<4>();
+            let (r_chunks, r_rem) = row.as_chunks::<4>();
+            for (sc, rc) in s_chunks.iter_mut().zip(r_chunks.iter()) {
+                for lane in 0..4 {
+                    sc[lane] += rc[lane];
+                }
+            }
+            for (s, &x) in s_rem.iter_mut().zip(r_rem.iter()) {
+                *s += x;
+            }
+        }
+        Ok(())
+    }
+
     /// Writes column sums $(A^\top \mathbf{1})_j$ into `sums` using workspace `comps` (zero allocation).
     ///
     /// # Errors
@@ -723,23 +745,13 @@ impl Matrix {
                     let x = rc[lane];
                     let s = sc[lane];
                     let t = s + x;
-                    cc[lane] += if s.abs() >= x.abs() {
-                        (s - t) + x
-                    } else {
-                        (x - t) + s
-                    };
+                    let v = t - s;
+                    cc[lane] += (s - (t - v)) + (x - v);
                     sc[lane] = t;
                 }
             }
             for ((s, c), &x) in s_rem.iter_mut().zip(c_rem.iter_mut()).zip(r_rem.iter()) {
-                let sv = *s;
-                let t = sv + x;
-                *c += if sv.abs() >= x.abs() {
-                    (sv - t) + x
-                } else {
-                    (x - t) + sv
-                };
-                *s = t;
+                two_sum_step(s, c, x);
             }
         }
         for (s, &c) in sums.iter_mut().zip(comps.iter()) {
@@ -778,6 +790,80 @@ impl Matrix {
         for (r, slot) in out.iter_mut().enumerate() {
             let start = r * self.cols;
             *slot = dot_compensated_same_len(&self.data[start..start + self.cols], x);
+        }
+        Ok(())
+    }
+
+    /// Zero-allocation matrix-vector product $y = A x$ for nonnegative matrices and vectors
+    /// (`A >= 0`, `x >= 0`), processing 4 rows simultaneously to maximize L1d reuse of `x`
+    /// with 4x unrolled FMA-friendly accumulators and zero compensation branches.
+    ///
+    /// # Errors
+    /// Returns [`BanknetError::DimensionMismatch`] if `x.len() != self.ncols()` or `out.len() != self.nrows()`.
+    pub fn matvec_nonneg_into(&self, x: &[f64], out: &mut [f64]) -> Result<()> {
+        let cols = self.cols;
+        let rows = self.rows;
+        if x.len() != cols {
+            return Err(BanknetError::DimensionMismatch {
+                expected: format!("vector length {cols}"),
+                actual: format!("{}", x.len()),
+            });
+        }
+        if out.len() != rows {
+            return Err(BanknetError::DimensionMismatch {
+                expected: format!("output length {rows}"),
+                actual: format!("{}", out.len()),
+            });
+        }
+        let (x_chunks, x_rem) = x.as_chunks::<4>();
+        let mut r = 0usize;
+        while r + 4 <= rows {
+            let r0 = &self.data[r * cols..(r + 1) * cols];
+            let r1 = &self.data[(r + 1) * cols..(r + 2) * cols];
+            let r2 = &self.data[(r + 2) * cols..(r + 3) * cols];
+            let r3 = &self.data[(r + 3) * cols..(r + 4) * cols];
+            let (c0, rem0) = r0.as_chunks::<4>();
+            let (c1, rem1) = r1.as_chunks::<4>();
+            let (c2, rem2) = r2.as_chunks::<4>();
+            let (c3, rem3) = r3.as_chunks::<4>();
+            let mut a0 = [0.0_f64; 4];
+            let mut a1 = [0.0_f64; 4];
+            let mut a2 = [0.0_f64; 4];
+            let mut a3 = [0.0_f64; 4];
+            for (idx, &xc) in x_chunks.iter().enumerate() {
+                let v0 = c0[idx];
+                let v1 = c1[idx];
+                let v2 = c2[idx];
+                let v3 = c3[idx];
+                for lane in 0..4 {
+                    let xv = xc[lane];
+                    a0[lane] += v0[lane] * xv;
+                    a1[lane] += v1[lane] * xv;
+                    a2[lane] += v2[lane] * xv;
+                    a3[lane] += v3[lane] * xv;
+                }
+            }
+            let mut t0 = 0.0_f64;
+            let mut t1 = 0.0_f64;
+            let mut t2 = 0.0_f64;
+            let mut t3 = 0.0_f64;
+            for idx in 0..x_rem.len() {
+                let xv = x_rem[idx];
+                t0 += rem0[idx] * xv;
+                t1 += rem1[idx] * xv;
+                t2 += rem2[idx] * xv;
+                t3 += rem3[idx] * xv;
+            }
+            out[r] = ((a0[0] + a0[1]) + (a0[2] + a0[3])) + t0;
+            out[r + 1] = ((a1[0] + a1[1]) + (a1[2] + a1[3])) + t1;
+            out[r + 2] = ((a2[0] + a2[1]) + (a2[2] + a2[3])) + t2;
+            out[r + 3] = ((a3[0] + a3[1]) + (a3[2] + a3[3])) + t3;
+            r += 4;
+        }
+        while r < rows {
+            let start = r * cols;
+            out[r] = dot_nonneg_same_len(&self.data[start..start + cols], x);
+            r += 1;
         }
         Ok(())
     }
@@ -835,24 +921,13 @@ impl Matrix {
                     let prod = rc[lane] * xr;
                     let s = sc[lane];
                     let t = s + prod;
-                    cc[lane] += if s.abs() >= prod.abs() {
-                        (s - t) + prod
-                    } else {
-                        (prod - t) + s
-                    };
+                    let v = t - s;
+                    cc[lane] += (s - (t - v)) + (prod - v);
                     sc[lane] = t;
                 }
             }
             for ((s, c), &rv) in s_rem.iter_mut().zip(c_rem.iter_mut()).zip(r_rem.iter()) {
-                let prod = rv * xr;
-                let sv = *s;
-                let t = sv + prod;
-                *c += if sv.abs() >= prod.abs() {
-                    (sv - t) + prod
-                } else {
-                    (prod - t) + sv
-                };
-                *s = t;
+                two_sum_step(s, c, rv * xr);
             }
         }
         for (s, &c) in sums.iter_mut().zip(comps.iter()) {
@@ -861,27 +936,106 @@ impl Matrix {
         Ok(())
     }
 
-    /// Dense matrix multiplication $C = A B$.
+    /// Dense matrix multiplication $C = A B$ using a cache-blocked `i-k-j` tiled kernel
+    /// with branchless 4-lane Knuth TwoSum compensated accumulation (zero `rhs.transpose()` allocation).
     ///
     /// # Errors
     /// Returns [`BanknetError::DimensionMismatch`] if `self.ncols() != rhs.nrows()`.
     pub fn matmul(&self, rhs: &Self) -> Result<Self> {
+        let mut out = Self::zeros(self.rows, rhs.cols);
+        let mut comps = vec![0.0_f64; self.rows.saturating_mul(rhs.cols)];
+        self.matmul_into(rhs, &mut out, &mut comps)?;
+        Ok(out)
+    }
+
+    /// Zero-allocation cache-blocked dense matrix multiplication $C = A B$ using caller-supplied
+    /// compensation buffer `comps` (length `self.nrows() * rhs.ncols()`).
+    ///
+    /// # Errors
+    /// Returns [`BanknetError::DimensionMismatch`] if dimensions do not match.
+    pub fn matmul_into(&self, rhs: &Self, out: &mut Self, comps: &mut [f64]) -> Result<()> {
         if self.cols != rhs.rows {
             return Err(BanknetError::DimensionMismatch {
                 expected: format!("rhs nrows == {}", self.cols),
                 actual: format!("{}", rhs.rows),
             });
         }
-        let mut out = Self::zeros(self.rows, rhs.cols);
-        let rhs_t = rhs.transpose();
-        for i in 0..self.rows {
-            let a_row = &self.data[i * self.cols..(i + 1) * self.cols];
-            for j in 0..rhs.cols {
-                let b_col = &rhs_t.data[j * rhs_t.cols..(j + 1) * rhs_t.cols];
-                out.data[i * rhs.cols + j] = dot_compensated_same_len(a_row, b_col);
-            }
+        let m = self.rows;
+        let k_dim = self.cols;
+        let n = rhs.cols;
+        let out_len = m.saturating_mul(n);
+        if out.rows != m || out.cols != n || comps.len() != out_len {
+            return Err(BanknetError::DimensionMismatch {
+                expected: format!("out {m} x {n} and comps len {out_len}"),
+                actual: format!("out {} x {}, comps len {}", out.rows, out.cols, comps.len()),
+            });
         }
-        Ok(out)
+        out.data.fill(0.0);
+        comps.fill(0.0);
+
+        const MC: usize = 64;
+        const KC: usize = 64;
+        const NC: usize = 64;
+
+        let a_data = &self.data;
+        let b_data = &rhs.data;
+        let c_data = &mut out.data;
+
+        let mut i0 = 0usize;
+        while i0 < m {
+            let i_end = (i0 + MC).min(m);
+            let mut k0 = 0usize;
+            while k0 < k_dim {
+                let k_end = (k0 + KC).min(k_dim);
+                let mut j0 = 0usize;
+                while j0 < n {
+                    let j_end = (j0 + NC).min(n);
+                    for i in i0..i_end {
+                        let a_row_off = i * k_dim;
+                        let c_row_off = i * n;
+                        let c_slice = &mut c_data[c_row_off + j0..c_row_off + j_end];
+                        let e_slice = &mut comps[c_row_off + j0..c_row_off + j_end];
+                        for k in k0..k_end {
+                            let aik = a_data[a_row_off + k];
+                            if aik == 0.0 {
+                                continue;
+                            }
+                            let b_row_off = k * n;
+                            let b_slice = &b_data[b_row_off + j0..b_row_off + j_end];
+                            let (c_chunks, c_rem) = c_slice.as_chunks_mut::<4>();
+                            let (e_chunks, e_rem) = e_slice.as_chunks_mut::<4>();
+                            let (b_chunks, b_rem) = b_slice.as_chunks::<4>();
+                            for ((cc, ec), bc) in c_chunks
+                                .iter_mut()
+                                .zip(e_chunks.iter_mut())
+                                .zip(b_chunks.iter())
+                            {
+                                for lane in 0..4 {
+                                    let prod = aik * bc[lane];
+                                    let s = cc[lane];
+                                    let t = s + prod;
+                                    let v = t - s;
+                                    ec[lane] += (s - (t - v)) + (prod - v);
+                                    cc[lane] = t;
+                                }
+                            }
+                            for ((cs, es), &bv) in
+                                c_rem.iter_mut().zip(e_rem.iter_mut()).zip(b_rem.iter())
+                            {
+                                two_sum_step(cs, es, aik * bv);
+                            }
+                        }
+                    }
+                    j0 += NC;
+                }
+                k0 += KC;
+            }
+            i0 += MC;
+        }
+        for (cs, &es) in c_data.iter_mut().zip(comps.iter()) {
+            *cs += es;
+        }
+        Ok(())
     }
 
     /// Frobenius norm $\|A\|_F = \sqrt{\sum_{i,j} A_{ij}^2}$ scaled to avoid overflow.
@@ -965,6 +1119,234 @@ impl Matrix {
     pub fn count_greater_than(&self, threshold: f64) -> usize {
         self.data.iter().filter(|&&v| v > threshold).count()
     }
+
+    /// Returns `true` if strictly fewer than 25% of entries exceed `threshold` (and `n >= 16`),
+    /// short-circuiting as soon as the 25% dense threshold is reached.
+    #[must_use]
+    pub(crate) fn is_sparse_quarter(&self, threshold: f64) -> bool {
+        if self.rows < 16 {
+            return false;
+        }
+        let total = self.rows.saturating_mul(self.cols);
+        let limit = total.div_ceil(4);
+        let mut count = 0usize;
+        for &v in &self.data {
+            if v > threshold {
+                count += 1;
+                if count >= limit {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Single-pass fused computation of `inf_norm()` and sparse-quarter flag (`nnz * 4 < m * m`).
+    #[must_use]
+    pub(crate) fn inf_norm_and_sparse_quarter(&self, threshold: f64) -> (f64, bool) {
+        let mut max_row = 0.0_f64;
+        let mut nnz = 0usize;
+        for r in 0..self.rows {
+            let start = r * self.cols;
+            let row = &self.data[start..start + self.cols];
+            let mut s = [0.0_f64; 4];
+            let mut c = [0.0_f64; 4];
+            let (chunks, rem) = row.as_chunks::<4>();
+            for chunk in chunks {
+                for lane in 0..4 {
+                    let v = chunk[lane];
+                    if v > threshold {
+                        nnz += 1;
+                    }
+                    let av = v.abs();
+                    let sl = s[lane];
+                    let t = sl + av;
+                    let d = t - sl;
+                    c[lane] += (sl - (t - d)) + (av - d);
+                    s[lane] = t;
+                }
+            }
+            let mut rs = 0.0_f64;
+            let mut rc = 0.0_f64;
+            two_sum_step(&mut rs, &mut rc, s[0]);
+            two_sum_step(&mut rs, &mut rc, s[1]);
+            two_sum_step(&mut rs, &mut rc, s[2]);
+            two_sum_step(&mut rs, &mut rc, s[3]);
+            for &v in rem {
+                if v > threshold {
+                    nnz += 1;
+                }
+                two_sum_step(&mut rs, &mut rc, v.abs());
+            }
+            let total = (rs + rc) + ((c[0] + c[1]) + (c[2] + c[3]));
+            if total > max_row {
+                max_row = total;
+            }
+        }
+        let is_sparse =
+            self.rows >= 16 && nnz.saturating_mul(4) < self.rows.saturating_mul(self.cols);
+        (max_row, is_sparse)
+    }
+}
+
+/// Reusable heap workspace for zero-allocation repeated LU decompositions and linear solves.
+#[derive(Debug, Clone)]
+pub(crate) struct LuWorkspace {
+    lu: Vec<f64>,
+    piv: Vec<usize>,
+    scale: Vec<f64>,
+    y: Vec<f64>,
+    x: Vec<f64>,
+}
+
+impl LuWorkspace {
+    pub(crate) fn with_capacity(n: usize) -> Self {
+        Self {
+            lu: Vec::with_capacity(n.saturating_mul(n)),
+            piv: Vec::with_capacity(n),
+            scale: Vec::with_capacity(n),
+            y: Vec::with_capacity(n),
+            x: Vec::with_capacity(n),
+        }
+    }
+
+    /// Solves the dense `d x d` linear system `mat * x = rhs` reusing internal allocations.
+    /// Returns a slice borrowing `self.x` on success.
+    pub(crate) fn solve_raw(&mut self, d: usize, mat: &[f64], rhs: &[f64]) -> Result<&[f64]> {
+        if d == 0 {
+            return Err(BanknetError::EmptyInput {
+                context: "LuWorkspace::solve_raw",
+            });
+        }
+        self.lu.clear();
+        self.lu.extend_from_slice(&mat[..d * d]);
+        self.piv.clear();
+        self.piv.extend(0..d);
+        self.scale.resize(d, 0.0);
+        self.y.resize(d, 0.0);
+        self.x.resize(d, 0.0);
+
+        let lu = &mut self.lu;
+        let piv = &mut self.piv;
+        let scale = &mut self.scale;
+
+        for (i, sc) in scale.iter_mut().enumerate().take(d) {
+            let row = &lu[i * d..(i + 1) * d];
+            let mut max_abs = 0.0_f64;
+            for &val in row {
+                if !val.is_finite() {
+                    return Err(BanknetError::NonFiniteValue {
+                        context: "LuWorkspace::solve_raw",
+                        index: i,
+                    });
+                }
+                let av = val.abs();
+                if av > max_abs {
+                    max_abs = av;
+                }
+            }
+            if max_abs == 0.0 {
+                return Err(BanknetError::SingularMatrix {
+                    context: "LuWorkspace::solve_raw (zero row)",
+                    pivot: 0.0,
+                });
+            }
+            *sc = max_abs;
+        }
+
+        for k in 0..d {
+            let mut best_row = k;
+            let mut best_ratio = -1.0_f64;
+            for i in k..d {
+                let ratio = lu[i * d + k].abs() / scale[i];
+                if ratio > best_ratio {
+                    best_ratio = ratio;
+                    best_row = i;
+                }
+            }
+            if best_row != k {
+                let (top, bot) = lu.split_at_mut(best_row * d);
+                top[k * d..(k + 1) * d].swap_with_slice(&mut bot[..d]);
+                piv.swap(k, best_row);
+                scale.swap(k, best_row);
+            }
+            let pivot = lu[k * d + k];
+            let row_pivot_tol = 1e-14 * scale[k];
+            if !pivot.is_finite() || pivot.abs() <= row_pivot_tol {
+                return Err(BanknetError::SingularMatrix {
+                    context: "LuWorkspace::solve_raw",
+                    pivot,
+                });
+            }
+            let inv_pivot = 1.0 / pivot;
+            let mut i = k + 1;
+            while i + 2 <= d {
+                let (upper, rest) = lu.split_at_mut(i * d);
+                let src_tail = &upper[k * d + (k + 1)..(k + 1) * d];
+                let (row_a, row_b) = rest.split_at_mut(d);
+                let factor_a = row_a[k] * inv_pivot;
+                let factor_b = row_b[k] * inv_pivot;
+                row_a[k] = factor_a;
+                row_b[k] = factor_b;
+                let (da_chunks, da_rem) = row_a[(k + 1)..d].as_chunks_mut::<4>();
+                let (db_chunks, db_rem) = row_b[(k + 1)..d].as_chunks_mut::<4>();
+                let (s_chunks, s_rem) = src_tail.as_chunks::<4>();
+                for ((da, db), sc) in da_chunks
+                    .iter_mut()
+                    .zip(db_chunks.iter_mut())
+                    .zip(s_chunks.iter())
+                {
+                    for lane in 0..4 {
+                        let sv = sc[lane];
+                        da[lane] -= factor_a * sv;
+                        db[lane] -= factor_b * sv;
+                    }
+                }
+                for ((da, db), &sv) in da_rem.iter_mut().zip(db_rem.iter_mut()).zip(s_rem.iter()) {
+                    *da -= factor_a * sv;
+                    *db -= factor_b * sv;
+                }
+                i += 2;
+            }
+            if i < d {
+                let (upper, lower) = lu.split_at_mut(i * d);
+                let src_tail = &upper[k * d + (k + 1)..(k + 1) * d];
+                let row_i = &mut lower[..d];
+                let factor = row_i[k] * inv_pivot;
+                row_i[k] = factor;
+                let (dst_chunks, dst_rem) = row_i[(k + 1)..d].as_chunks_mut::<4>();
+                let (s_chunks, s_rem) = src_tail.as_chunks::<4>();
+                for (dc, sc) in dst_chunks.iter_mut().zip(s_chunks.iter()) {
+                    for lane in 0..4 {
+                        dc[lane] -= factor * sc[lane];
+                    }
+                }
+                for (dv, &sv) in dst_rem.iter_mut().zip(s_rem.iter()) {
+                    *dv -= factor * sv;
+                }
+            }
+        }
+
+        validate_finite_slice(&rhs[..d], "LuWorkspace::solve_raw(rhs)")?;
+        for i in 0..d {
+            let row_l = &lu[i * d..i * d + i];
+            let dot_ly = dot_compensated_same_len(row_l, &self.y[..i]);
+            self.y[i] = rhs[piv[i]] - dot_ly;
+        }
+        for i in (0..d).rev() {
+            let row_u = &lu[i * d + (i + 1)..(i + 1) * d];
+            let dot_ux = dot_compensated_same_len(row_u, &self.x[(i + 1)..d]);
+            let xi = (self.y[i] - dot_ux) / lu[i * d + i];
+            if !xi.is_finite() {
+                return Err(BanknetError::NonFiniteValue {
+                    context: "LuWorkspace::solve_raw(x)",
+                    index: i,
+                });
+            }
+            self.x[i] = xi;
+        }
+        Ok(&self.x[..d])
+    }
 }
 
 /// LU factorization with scaled partial pivoting for dense square matrices.
@@ -1045,15 +1427,44 @@ impl LuFactorization {
                     pivot,
                 });
             }
-            for i in (k + 1)..n {
+            let inv_pivot = 1.0 / pivot;
+            let mut i = k + 1;
+            while i + 2 <= n {
+                let (upper, rest) = lu.split_at_mut(i * n);
+                let src_tail = &upper[k * n + (k + 1)..(k + 1) * n];
+                let (row_a, row_b) = rest.split_at_mut(n);
+                let factor_a = row_a[k] * inv_pivot;
+                let factor_b = row_b[k] * inv_pivot;
+                row_a[k] = factor_a;
+                row_b[k] = factor_b;
+                let (da_chunks, da_rem) = row_a[(k + 1)..n].as_chunks_mut::<4>();
+                let (db_chunks, db_rem) = row_b[(k + 1)..n].as_chunks_mut::<4>();
+                let (src_chunks, src_rem) = src_tail.as_chunks::<4>();
+                for ((da, db), sc) in da_chunks
+                    .iter_mut()
+                    .zip(db_chunks.iter_mut())
+                    .zip(src_chunks.iter())
+                {
+                    for lane in 0..4 {
+                        let sv = sc[lane];
+                        da[lane] -= factor_a * sv;
+                        db[lane] -= factor_b * sv;
+                    }
+                }
+                for ((da, db), &sv) in da_rem.iter_mut().zip(db_rem.iter_mut()).zip(src_rem.iter())
+                {
+                    *da -= factor_a * sv;
+                    *db -= factor_b * sv;
+                }
+                i += 2;
+            }
+            if i < n {
                 let (upper, lower) = lu.split_at_mut(i * n);
-                let row_k_slice = &upper[k * n..k * n + n];
+                let src_tail = &upper[k * n + (k + 1)..(k + 1) * n];
                 let row_i_slice = &mut lower[..n];
-                let factor = row_i_slice[k] / pivot;
+                let factor = row_i_slice[k] * inv_pivot;
                 row_i_slice[k] = factor;
-                let dst_tail = &mut row_i_slice[(k + 1)..n];
-                let src_tail = &row_k_slice[(k + 1)..n];
-                let (dst_chunks, dst_rem) = dst_tail.as_chunks_mut::<4>();
+                let (dst_chunks, dst_rem) = row_i_slice[(k + 1)..n].as_chunks_mut::<4>();
                 let (src_chunks, src_rem) = src_tail.as_chunks::<4>();
                 for (dc, &[s0, s1, s2, s3]) in dst_chunks.iter_mut().zip(src_chunks.iter()) {
                     dc[0] -= factor * s0;
@@ -1271,32 +1682,85 @@ pub fn spectral_radius_nonnegative(a: &Matrix, tol: f64, max_iter: usize) -> Res
         });
     }
     let mut max_entry = 0.0_f64;
-    for (idx, &v) in a.data.iter().enumerate() {
-        if !v.is_finite() {
-            return Err(BanknetError::NonFiniteValue {
-                context: "spectral_radius_nonnegative",
-                index: idx,
-            });
+    let mut max_row_sum = 0.0_f64;
+    for r in 0..n {
+        let row = &a.data[r * n..(r + 1) * n];
+        let mut acc = [0.0_f64; 4];
+        let (chunks, rem) = row.as_chunks::<4>();
+        for (blk, chunk) in chunks.iter().enumerate() {
+            for lane in 0..4 {
+                let v = chunk[lane];
+                if !v.is_finite() {
+                    return Err(BanknetError::NonFiniteValue {
+                        context: "spectral_radius_nonnegative",
+                        index: r * n + blk * 4 + lane,
+                    });
+                }
+                if v < -1e-15 {
+                    return Err(BanknetError::InvalidParameter {
+                        name: "matrix_entry",
+                        value: v,
+                        reason: "spectral_radius_nonnegative requires nonnegative matrix entries",
+                    });
+                }
+                if v > max_entry {
+                    max_entry = v;
+                }
+                acc[lane] += v.max(0.0);
+            }
         }
-        if v < -1e-15 {
-            return Err(BanknetError::InvalidParameter {
-                name: "matrix_entry",
-                value: v,
-                reason: "spectral_radius_nonnegative requires nonnegative matrix entries",
-            });
+        let mut tail = 0.0_f64;
+        for (off, &v) in rem.iter().enumerate() {
+            if !v.is_finite() {
+                return Err(BanknetError::NonFiniteValue {
+                    context: "spectral_radius_nonnegative",
+                    index: r * n + chunks.len() * 4 + off,
+                });
+            }
+            if v < -1e-15 {
+                return Err(BanknetError::InvalidParameter {
+                    name: "matrix_entry",
+                    value: v,
+                    reason: "spectral_radius_nonnegative requires nonnegative matrix entries",
+                });
+            }
+            if v > max_entry {
+                max_entry = v;
+            }
+            tail += v.max(0.0);
         }
-        if v > max_entry {
-            max_entry = v;
+        let rs = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + tail;
+        if rs > max_row_sum {
+            max_row_sum = rs;
         }
     }
     if max_entry == 0.0 {
         return Ok(0.0);
     }
 
+    // O(N) strong-connectivity fast path: if node 0 has positive edges to and from every
+    // other node, the entire matrix is guaranteed to be a single SCC (zero Tarjan scan, zero copy).
+    let star_strongly_connected = (1..n).all(|j| a.data[j] > 0.0 && a.data[j * n] > 0.0);
+    if star_strongly_connected {
+        return spectral_radius_irreducible_block_with_inf(a, max_row_sum, false, tol, max_iter);
+    }
+
     // Decompose into Strongly Connected Components (Tarjan's algorithm) using flat CSR-style buffers.
     let (scc_nodes, scc_ptr) = tarjan_scc_matrix_flat(a);
     let mut best_rho = 0.0_f64;
 
+    if scc_ptr.len() == 2 && scc_nodes.len() == n {
+        let is_sparse = a.is_sparse_quarter(0.0);
+        return spectral_radius_irreducible_block_with_inf(
+            a,
+            max_row_sum,
+            is_sparse,
+            tol,
+            max_iter,
+        );
+    }
+
+    let mut sub_buf: Vec<f64> = Vec::new();
     for comp_idx in 0..(scc_ptr.len() - 1) {
         let comp = &scc_nodes[scc_ptr[comp_idx]..scc_ptr[comp_idx + 1]];
         if comp.len() == 1 {
@@ -1308,15 +1772,21 @@ pub fn spectral_radius_nonnegative(a: &Matrix, tol: f64, max_iter: usize) -> Res
             continue;
         }
         let m = comp.len();
-        let mut sub = Matrix::zeros(m, m);
+        sub_buf.resize(m * m, 0.0);
         for (ri, &orig_i) in comp.iter().enumerate() {
             let src_off = orig_i * n;
             let dst_off = ri * m;
             for (cj, &orig_j) in comp.iter().enumerate() {
-                sub.data[dst_off + cj] = a.data[src_off + orig_j].max(0.0);
+                sub_buf[dst_off + cj] = a.data[src_off + orig_j].max(0.0);
             }
         }
+        let sub = Matrix {
+            rows: m,
+            cols: m,
+            data: std::mem::take(&mut sub_buf),
+        };
         let rho_block = spectral_radius_irreducible_block(&sub, tol, max_iter)?;
+        sub_buf = sub.data;
         if rho_block > best_rho {
             best_rho = rho_block;
         }
@@ -1400,13 +1870,22 @@ fn tarjan_scc_matrix_flat(a: &Matrix) -> (Vec<usize>, Vec<usize>) {
 /// iteration with Collatz-Wielandt upper/lower bracket verification, automatic CSR dispatch
 /// for sparse blocks, and zero per-iteration allocations.
 fn spectral_radius_irreducible_block(b: &Matrix, tol: f64, max_iter: usize) -> Result<f64> {
+    let (inf_n, is_sparse) = b.inf_norm_and_sparse_quarter(0.0);
+    spectral_radius_irreducible_block_with_inf(b, inf_n, is_sparse, tol, max_iter)
+}
+
+fn spectral_radius_irreducible_block_with_inf(
+    b: &Matrix,
+    inf_n: f64,
+    is_sparse: bool,
+    tol: f64,
+    max_iter: usize,
+) -> Result<f64> {
     let m = b.nrows();
-    let inf_n = b.inf_norm();
     if inf_n == 0.0 {
         return Ok(0.0);
     }
-    let nnz = b.count_greater_than(0.0);
-    let sparse_b = if m >= 16 && nnz.saturating_mul(4) < m.saturating_mul(m) {
+    let sparse_b = if is_sparse {
         Some(CsrMatrix::from_dense(b, 0.0))
     } else {
         None
@@ -1420,8 +1899,8 @@ fn spectral_radius_irreducible_block(b: &Matrix, tol: f64, max_iter: usize) -> R
 
     for _iter in 0..max_iter {
         match &sparse_b {
-            Some(csr) => csr.matvec_into(&v, &mut bv)?,
-            None => b.matvec_into(&v, &mut bv)?,
+            Some(csr) => csr.matvec_nonneg_into(&v, &mut bv)?,
+            None => b.matvec_nonneg_into(&v, &mut bv)?,
         }
         let mut cw_min = f64::INFINITY;
         let mut cw_max = 0.0_f64;
@@ -1457,7 +1936,7 @@ fn spectral_radius_irreducible_block(b: &Matrix, tol: f64, max_iter: usize) -> R
         for wi in &mut w {
             *wi *= inv_wmax;
         }
-        let norm = dot_compensated_same_len(&w, &w).sqrt();
+        let norm = dot_nonneg_same_len(&w, &w).sqrt();
         if norm == 0.0 {
             return Ok(0.0);
         }
@@ -1511,6 +1990,7 @@ impl QrFactorization {
         let mut r = a.clone();
         let mut q = Matrix::identity(m);
         let mut v = vec![0.0_f64; m];
+        let mut w_buf = vec![0.0_f64; n];
 
         for k in 0..n {
             // Scale column slice by max_abs before squaring to eliminate overflow/underflow
@@ -1550,15 +2030,36 @@ impl QrFactorization {
             }
             let beta = 2.0 / v_norm_sq;
 
-            // Apply Householder reflector to R from the left: R[k:, k:] -= beta * v * (v^T R[k:, k:])
-            for j in k..n {
-                let mut dot = 0.0_f64;
-                for i in k..m {
-                    dot += v[i] * r.data[i * n + j];
+            // Row-major cache-friendly Householder update on R[k:, k:]:
+            // 1) w = R[k:, k:]^T * v, 2) R[k:, k:] -= (beta * v) * w^T
+            let w_tail = &mut w_buf[k..n];
+            w_tail.fill(0.0);
+            for i in k..m {
+                let vi = v[i];
+                let r_tail = &r.data[i * n + k..i * n + n];
+                let (w_chunks, w_rem) = w_tail.as_chunks_mut::<4>();
+                let (r_chunks, r_rem) = r_tail.as_chunks::<4>();
+                for (wc, rc) in w_chunks.iter_mut().zip(r_chunks.iter()) {
+                    for lane in 0..4 {
+                        wc[lane] += vi * rc[lane];
+                    }
                 }
-                let scale = beta * dot;
-                for i in k..m {
-                    r.data[i * n + j] -= scale * v[i];
+                for (wv, &rv) in w_rem.iter_mut().zip(r_rem.iter()) {
+                    *wv += vi * rv;
+                }
+            }
+            for i in k..m {
+                let scale = beta * v[i];
+                let r_tail = &mut r.data[i * n + k..i * n + n];
+                let (r_chunks, r_rem) = r_tail.as_chunks_mut::<4>();
+                let (w_chunks, w_rem) = w_tail.as_chunks::<4>();
+                for (rc, wc) in r_chunks.iter_mut().zip(w_chunks.iter()) {
+                    for lane in 0..4 {
+                        rc[lane] -= scale * wc[lane];
+                    }
+                }
+                for (rv, &wv) in r_rem.iter_mut().zip(w_rem.iter()) {
+                    *rv -= scale * wv;
                 }
             }
             // Enforce exact zeros below diagonal in column k
@@ -1874,7 +2375,8 @@ impl CsrMatrix {
         Ok(y)
     }
 
-    /// Zero-allocation sparse matrix-vector product $y = A x$ writing into `out`.
+    /// Zero-allocation sparse matrix-vector product $y = A x$ writing into `out`
+    /// with 4x unrolled branchless TwoSum compensated row summation.
     ///
     /// # Errors
     /// Returns [`BanknetError::DimensionMismatch`] if `x.len() != self.ncols()` or `out.len() != self.nrows()`.
@@ -1896,65 +2398,70 @@ impl CsrMatrix {
             let end = self.row_ptr[r + 1];
             let vals = &self.values[start..end];
             let cols = &self.col_idx[start..end];
-            let mut s0 = 0.0_f64;
-            let mut s1 = 0.0_f64;
-            let mut s2 = 0.0_f64;
-            let mut s3 = 0.0_f64;
-            let mut c0 = 0.0_f64;
-            let mut c1 = 0.0_f64;
-            let mut c2 = 0.0_f64;
-            let mut c3 = 0.0_f64;
+            let mut s = [0.0_f64; 4];
+            let mut c = [0.0_f64; 4];
 
             let (v_chunks, v_rem) = vals.as_chunks::<4>();
             let (k_chunks, k_rem) = cols.as_chunks::<4>();
-            for (&[v0, v1, v2, v3], &[k0, k1, k2, k3]) in v_chunks.iter().zip(k_chunks.iter()) {
-                let p0 = v0 * x[k0];
-                let p1 = v1 * x[k1];
-                let p2 = v2 * x[k2];
-                let p3 = v3 * x[k3];
-
-                let t0 = s0 + p0;
-                c0 += if s0.abs() >= p0.abs() {
-                    (s0 - t0) + p0
-                } else {
-                    (p0 - t0) + s0
-                };
-                s0 = t0;
-
-                let t1 = s1 + p1;
-                c1 += if s1.abs() >= p1.abs() {
-                    (s1 - t1) + p1
-                } else {
-                    (p1 - t1) + s1
-                };
-                s1 = t1;
-
-                let t2 = s2 + p2;
-                c2 += if s2.abs() >= p2.abs() {
-                    (s2 - t2) + p2
-                } else {
-                    (p2 - t2) + s2
-                };
-                s2 = t2;
-
-                let t3 = s3 + p3;
-                c3 += if s3.abs() >= p3.abs() {
-                    (s3 - t3) + p3
-                } else {
-                    (p3 - t3) + s3
-                };
-                s3 = t3;
+            for (vc, kc) in v_chunks.iter().zip(k_chunks.iter()) {
+                for lane in 0..4 {
+                    let p = vc[lane] * x[kc[lane]];
+                    let sl = s[lane];
+                    let t = sl + p;
+                    let v = t - sl;
+                    c[lane] += (sl - (t - v)) + (p - v);
+                    s[lane] = t;
+                }
             }
             let mut sum = 0.0_f64;
             let mut comp = 0.0_f64;
-            neumaier_step(&mut sum, &mut comp, s0);
-            neumaier_step(&mut sum, &mut comp, s1);
-            neumaier_step(&mut sum, &mut comp, s2);
-            neumaier_step(&mut sum, &mut comp, s3);
+            two_sum_step(&mut sum, &mut comp, s[0]);
+            two_sum_step(&mut sum, &mut comp, s[1]);
+            two_sum_step(&mut sum, &mut comp, s[2]);
+            two_sum_step(&mut sum, &mut comp, s[3]);
             for (&v, &c_idx) in v_rem.iter().zip(k_rem.iter()) {
-                neumaier_step(&mut sum, &mut comp, v * x[c_idx]);
+                two_sum_step(&mut sum, &mut comp, v * x[c_idx]);
             }
-            *yr = (sum + comp) + ((c0 + c1) + (c2 + c3));
+            *yr = (sum + comp) + ((c[0] + c[1]) + (c[2] + c[3]));
+        }
+        Ok(())
+    }
+
+    /// Zero-allocation sparse matrix-vector product $y = A x$ for nonnegative entries and vectors.
+    ///
+    /// # Errors
+    /// Returns [`BanknetError::DimensionMismatch`] if `x.len() != self.ncols()` or `out.len() != self.nrows()`.
+    pub fn matvec_nonneg_into(&self, x: &[f64], out: &mut [f64]) -> Result<()> {
+        if x.len() != self.cols {
+            return Err(BanknetError::DimensionMismatch {
+                expected: format!("vector length {}", self.cols),
+                actual: format!("{}", x.len()),
+            });
+        }
+        if out.len() != self.rows {
+            return Err(BanknetError::DimensionMismatch {
+                expected: format!("output length {}", self.rows),
+                actual: format!("{}", out.len()),
+            });
+        }
+        for (r, yr) in out.iter_mut().enumerate() {
+            let start = self.row_ptr[r];
+            let end = self.row_ptr[r + 1];
+            let vals = &self.values[start..end];
+            let cols = &self.col_idx[start..end];
+            let mut acc = [0.0_f64; 4];
+            let (v_chunks, v_rem) = vals.as_chunks::<4>();
+            let (k_chunks, k_rem) = cols.as_chunks::<4>();
+            for (vc, kc) in v_chunks.iter().zip(k_chunks.iter()) {
+                for lane in 0..4 {
+                    acc[lane] += vc[lane] * x[kc[lane]];
+                }
+            }
+            let mut tail = 0.0_f64;
+            for (&v, &c_idx) in v_rem.iter().zip(k_rem.iter()) {
+                tail += v * x[c_idx];
+            }
+            *yr = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + tail;
         }
         Ok(())
     }

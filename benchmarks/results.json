@@ -2,7 +2,7 @@
   "repo": "banknet-rs",
   "crate": "banknet",
   "domain": "banking",
-  "measured_at_utc": "2026-12-29T05:11:25Z",
+  "measured_at_utc": "2026-12-29T17:34:15Z",
   "primary_host": "b3",
   "engines": {
     "rust_b3": null,
@@ -15,31 +15,32 @@
       "seed": 42,
       "alpha": 0.85,
       "beta": 0.85,
+      "scale_ms_median": 784.0624210075475,
       "parity": {
         "input": "/tmp/rust-econ-fleet/repos/banknet-rs/benchmarks/data/parity.csv",
         "num_banks": 50,
         "num_asset_classes": 3,
         "num_scenarios": 1000,
         "runs": 3,
-        "load_ms": 2.2788040223531425,
-        "cold_ms": 76.42567198490724,
-        "median_ms": 69.71861299825832,
-        "min_ms": 68.19690600968897,
-        "max_ms": 78.35260801948607,
+        "load_ms": 2.111210982548073,
+        "cold_ms": 66.64302997523919,
+        "median_ms": 58.88598697492853,
+        "min_ms": 58.696663996670395,
+        "max_ms": 60.182099987287074,
         "warm_runs_ms": [
-          68.19690600968897,
-          69.71861299825832,
-          78.35260801948607
+          58.88598697492853,
+          60.182099987287074,
+          58.696663996670395
         ],
         "stage_median_ms": {
-          "ras": 0.5076499946881086,
-          "mindens": 3.805299988016486,
-          "debtrank": 2.003628993406892,
-          "clearing": 1.068829995347187,
-          "firesale_glt": 1.1795570026151836,
-          "firesale_mc": 61.310710007091984
+          "ras": 0.48857901128940284,
+          "mindens": 3.0525839829351753,
+          "debtrank": 1.968745986232534,
+          "clearing": 0.9967259829863906,
+          "firesale_glt": 0.9964549972210079,
+          "firesale_mc": 51.38305597938597
         },
-        "peak_rss_mb": 105.5,
+        "peak_rss_mb": 105.5625,
         "key_estimates": {
           "ras_iterations": 13,
           "ras_max_residual": 1.3988810110276972e-14,
@@ -61,25 +62,25 @@
         "num_asset_classes": 3,
         "num_scenarios": 1000,
         "runs": 3,
-        "load_ms": 1.7586110043339431,
-        "cold_ms": 890.3669940191321,
-        "median_ms": 805.7228949910495,
-        "min_ms": 796.4037589845248,
-        "max_ms": 840.9690449771006,
+        "load_ms": 1.7018989892676473,
+        "cold_ms": 812.3495409963652,
+        "median_ms": 784.0624210075475,
+        "min_ms": 777.1826619864441,
+        "max_ms": 784.2938929970842,
         "warm_runs_ms": [
-          840.9690449771006,
-          805.7228949910495,
-          796.4037589845248
+          784.0624210075475,
+          784.2938929970842,
+          777.1826619864441
         ],
         "stage_median_ms": {
-          "ras": 14.695396996103227,
-          "mindens": 153.40976999141276,
-          "debtrank": 56.91182002192363,
-          "clearing": 1.529220986412838,
-          "firesale_glt": 2.3564189905300736,
-          "firesale_mc": 575.3135189879686
+          "ras": 13.34848502301611,
+          "mindens": 148.69919102056883,
+          "debtrank": 54.85702501027845,
+          "clearing": 1.4263959892559797,
+          "firesale_glt": 2.343292988371104,
+          "firesale_mc": 559.175016998779
         },
-        "peak_rss_mb": 241.4609375,
+        "peak_rss_mb": 239.921875,
         "key_estimates": {
           "ras_iterations": 12,
           "ras_max_residual": 5.968558980384842e-13,
@@ -113,14 +114,14 @@
         "mc_var95_av": 0.0320410524836578,
         "mc_es95_av": 0.03230084894513862
       },
-      "parity_cold_ms": 189,
-      "parity_ms": 41.000000000000036,
-      "scale_cold_ms": 856.0000000000001,
-      "scale_ms_median": 713.0000000000001,
+      "parity_cold_ms": 181.99999999999994,
+      "parity_ms": 39.000000000000036,
+      "scale_cold_ms": 760,
+      "scale_ms_median": 586.0000000000001,
       "scale_runs_ms": [
-        712.9999999999999,
-        737.0000000000001,
-        713.0000000000001
+        586.0000000000001,
+        611.0000000000002,
+        581.9999999999999
       ],
       "scale_n": 500,
       "parity_n": 50,
@@ -135,15 +136,15 @@
         "debtrank": 3.0000000000000027,
         "clearing": 0.0,
         "firesale_glt": 1.0000000000000009,
-        "firesale_mc": 34.00000000000003
+        "firesale_mc": 32.00000000000003
       },
       "scale_stage_median_ms": {
-        "ras": 5.999999999999783,
-        "mindens": 47.000000000000156,
-        "debtrank": 161.99999999999991,
+        "ras": 4.999999999999893,
+        "mindens": 44.00000000000004,
+        "debtrank": 84.99999999999997,
         "clearing": 2.0000000000000018,
-        "firesale_glt": 1.000000000000334,
-        "firesale_mc": 496.9999999999999
+        "firesale_glt": 0.9999999999998899,
+        "firesale_mc": 445.0000000000003
       },
       "scale_metrics": {
         "ras_iterations": 12,
@@ -170,38 +171,45 @@
       "num_scenarios": 1000,
       "runs": 3,
       "threads_used": 10,
-      "load_ms": 1.036666,
-      "cold_ms": 32.445583,
-      "median_ms": 30.541999999999998,
-      "mean_ms": 31.423610999999998,
-      "min_ms": 29.866457999999998,
-      "max_ms": 33.862375,
+      "load_ms": 1.791959,
+      "cold_ms": 14.029833,
+      "median_ms": 8.242417,
+      "scale_ms_median": 8.242417,
+      "threads_scaling": {
+        "threads_1_ms": 17.851584,
+        "threads_n": 10,
+        "threads_n_ms": 8.242417,
+        "speedup_x": 2.165819079524853
+      },
+      "mean_ms": 8.501847333333332,
+      "min_ms": 7.742875,
+      "max_ms": 9.520249999999999,
       "warm_runs_ms": [
-        33.862375,
-        30.541999999999998,
-        29.866457999999998
+        9.520249999999999,
+        8.242417,
+        7.742875
       ],
       "stage_median_ms": {
-        "ras": 1.120583,
-        "mindens": 2.631541,
-        "debtrank": 9.381083,
-        "clearing": 2.1444170000000002,
-        "firesale_glt": 0.155875,
-        "firesale_mc": 14.6565
+        "ras": 0.5215000000000001,
+        "mindens": 1.189958,
+        "debtrank": 2.060208,
+        "clearing": 0.678667,
+        "firesale_glt": 0.164959,
+        "firesale_mc": 3.32725
       },
       "key_estimates": {
         "ras_iterations": 12,
         "ras_max_residual": 5.968558980384842e-13,
         "mindens_active_edges": 999,
-        "debtrank_linear": 0.16704992652882641,
-        "debtrank_spectral_radius": 0.5721764800408659,
-        "clearing_rv_greatest_shortfall": 22.448880751972105,
+        "debtrank_linear": 0.16704992652882644,
+        "debtrank_spectral_radius": 0.572176480040866,
+        "clearing_rv_greatest_shortfall": 22.448880751971945,
         "clearing_multiplicity_l1": 0.0,
         "glt_av": 0.04486598628752721,
         "dynamic_proportional_av": 0.028569831466971982,
-        "mc_mean_av": 0.014851132934744972,
-        "mc_var95_av": 0.028412534034348298,
-        "mc_es95_av": 0.028669092263147247
+        "mc_mean_av": 0.01485113293474497,
+        "mc_var95_av": 0.02841253403434834,
+        "mc_es95_av": 0.028669092263147244
       }
     },
     "stata_mm4": {
@@ -210,33 +218,33 @@
       "seed": 42,
       "alpha": 0.85,
       "beta": 0.85,
-      "parity_ms": 93,
-      "scale_ms_median": 1047,
-      "parity_cold_ms": 289,
-      "scale_cold_ms": 986,
+      "parity_ms": 92,
+      "scale_ms_median": 981,
+      "parity_cold_ms": 292,
+      "scale_cold_ms": 1012,
       "parity_metrics": {
         "input": "benchmarks/data/parity.csv",
         "num_banks": 50,
         "num_asset_classes": 3,
         "num_scenarios": 1000,
         "runs": 3,
-        "load_ms": 192,
-        "cold_ms": 289,
-        "median_ms": 93,
+        "load_ms": 193,
+        "cold_ms": 292,
+        "median_ms": 92,
         "min_ms": 91,
-        "max_ms": 95,
+        "max_ms": 94,
         "warm_runs_ms": [
-          95,
+          94,
           91,
-          93
+          92
         ],
         "stage_median_ms": {
           "ras": 0,
           "mindens": 2,
           "debtrank": 1,
           "clearing": 0,
-          "firesale_glt": 0,
-          "firesale_mc": 89
+          "firesale_glt": 1,
+          "firesale_mc": 87
         },
         "peak_rss_mb": null,
         "key_estimates": {
@@ -260,23 +268,23 @@
         "num_asset_classes": 3,
         "num_scenarios": 1000,
         "runs": 3,
-        "load_ms": 28,
-        "cold_ms": 986,
-        "median_ms": 1047,
-        "min_ms": 988,
-        "max_ms": 1075,
+        "load_ms": 25,
+        "cold_ms": 1012,
+        "median_ms": 981,
+        "min_ms": 979,
+        "max_ms": 1022,
         "warm_runs_ms": [
-          1047,
-          988,
-          1075
+          981,
+          979,
+          1022
         ],
         "stage_median_ms": {
-          "ras": 10,
-          "mindens": 124,
-          "debtrank": 184.00000000000006,
-          "clearing": 6,
-          "firesale_glt": 2,
-          "firesale_mc": 722
+          "ras": 11,
+          "mindens": 135,
+          "debtrank": 188.99999999999994,
+          "clearing": 7,
+          "firesale_glt": 1,
+          "firesale_mc": 638
         },
         "peak_rss_mb": null,
         "key_estimates": {
@@ -393,38 +401,45 @@
       "num_scenarios": 1000,
       "runs": 3,
       "threads_used": 10,
-      "load_ms": 0.742083,
-      "cold_ms": 37.889542,
-      "median_ms": 34.104709,
-      "mean_ms": 35.257403000000004,
-      "min_ms": 33.544208,
-      "max_ms": 38.123292000000006,
+      "load_ms": 1.519584,
+      "cold_ms": 12.976916,
+      "median_ms": 10.889249999999999,
+      "scale_ms_median": 10.889249999999999,
+      "threads_scaling": {
+        "threads_1_ms": 20.968459,
+        "threads_n": 10,
+        "threads_n_ms": 10.889249999999999,
+        "speedup_x": 1.9256109465757514
+      },
+      "mean_ms": 10.920167,
+      "min_ms": 10.706334,
+      "max_ms": 11.164916999999999,
       "warm_runs_ms": [
-        38.123292000000006,
-        33.544208,
-        34.104709
+        11.164916999999999,
+        10.706334,
+        10.889249999999999
       ],
       "stage_median_ms": {
-        "ras": 1.134583,
-        "mindens": 2.460333,
-        "debtrank": 8.894582999999999,
-        "clearing": 2.17375,
-        "firesale_glt": 0.16433299999999998,
-        "firesale_mc": 18.885542
+        "ras": 0.39891699999999997,
+        "mindens": 1.156209,
+        "debtrank": 2.051292,
+        "clearing": 0.58,
+        "firesale_glt": 0.149292,
+        "firesale_mc": 6.362959
       },
       "key_estimates": {
         "ras_iterations": 12,
         "ras_max_residual": 5.968558980384842e-13,
         "mindens_active_edges": 999,
-        "debtrank_linear": 0.16704992652882641,
-        "debtrank_spectral_radius": 0.5721764800408659,
-        "clearing_rv_greatest_shortfall": 22.448880751972105,
+        "debtrank_linear": 0.16704992652882644,
+        "debtrank_spectral_radius": 0.572176480040866,
+        "clearing_rv_greatest_shortfall": 22.448880751971945,
         "clearing_multiplicity_l1": 0.0,
         "glt_av": 0.04486598628752721,
         "dynamic_proportional_av": 0.028569831466971982,
-        "mc_mean_av": 0.014851132934744972,
-        "mc_var95_av": 0.028412534034348298,
-        "mc_es95_av": 0.028669092263147247
+        "mc_mean_av": 0.01485113293474497,
+        "mc_var95_av": 0.02841253403434834,
+        "mc_es95_av": 0.028669092263147244
       }
     },
     "rust_m4": {
@@ -437,38 +452,45 @@
       "num_scenarios": 1000,
       "runs": 3,
       "threads_used": 10,
-      "load_ms": 0.654375,
-      "cold_ms": 30.882416,
-      "median_ms": 30.796083,
-      "mean_ms": 30.691999999999997,
-      "min_ms": 30.185582999999998,
-      "max_ms": 31.094334,
+      "load_ms": 0.660708,
+      "cold_ms": 9.160167,
+      "median_ms": 7.957958,
+      "scale_ms_median": 7.957958,
+      "threads_scaling": {
+        "threads_1_ms": 19.99775,
+        "threads_n": 10,
+        "threads_n_ms": 7.957958,
+        "speedup_x": 2.5129247980449256
+      },
+      "mean_ms": 8.024611333333334,
+      "min_ms": 7.936959000000001,
+      "max_ms": 8.178917,
       "warm_runs_ms": [
-        30.185582999999998,
-        31.094334,
-        30.796083
+        7.957958,
+        8.178917,
+        7.936959000000001
       ],
       "stage_median_ms": {
-        "ras": 1.215875,
-        "mindens": 2.59575,
-        "debtrank": 9.512125,
-        "clearing": 2.336084,
-        "firesale_glt": 0.169875,
-        "firesale_mc": 14.7925
+        "ras": 0.37925,
+        "mindens": 0.877083,
+        "debtrank": 1.8216249999999998,
+        "clearing": 0.526417,
+        "firesale_glt": 0.13329100000000002,
+        "firesale_mc": 3.96175
       },
       "key_estimates": {
         "ras_iterations": 12,
         "ras_max_residual": 5.968558980384842e-13,
         "mindens_active_edges": 999,
-        "debtrank_linear": 0.16704992652882641,
-        "debtrank_spectral_radius": 0.5721764800408659,
-        "clearing_rv_greatest_shortfall": 22.448880751972105,
+        "debtrank_linear": 0.16704992652882644,
+        "debtrank_spectral_radius": 0.572176480040866,
+        "clearing_rv_greatest_shortfall": 22.448880751971945,
         "clearing_multiplicity_l1": 0.0,
         "glt_av": 0.04486598628752721,
         "dynamic_proportional_av": 0.028569831466971982,
-        "mc_mean_av": 0.014851132934744972,
-        "mc_var95_av": 0.028412534034348298,
-        "mc_es95_av": 0.028669092263147247
+        "mc_mean_av": 0.01485113293474497,
+        "mc_var95_av": 0.02841253403434834,
+        "mc_es95_av": 0.028669092263147244
       }
     },
     "python_m4": {
@@ -479,31 +501,32 @@
       "seed": 42,
       "alpha": 0.85,
       "beta": 0.85,
+      "scale_ms_median": 341.51454106904566,
       "parity": {
         "input": "/Volumes/m4ssd/rust-econ-fleet/repos/banknet-rs/benchmarks/data/parity.csv",
         "num_banks": 50,
         "num_asset_classes": 3,
         "num_scenarios": 1000,
         "runs": 3,
-        "load_ms": 0.981499906629324,
-        "cold_ms": 33.817291958257556,
-        "median_ms": 28.56654196511954,
-        "min_ms": 28.45866698771715,
-        "max_ms": 28.715249965898693,
+        "load_ms": 0.9932499378919601,
+        "cold_ms": 31.4251669915393,
+        "median_ms": 29.0567500051111,
+        "min_ms": 28.832667041569948,
+        "max_ms": 29.242124990560114,
         "warm_runs_ms": [
-          28.715249965898693,
-          28.56654196511954,
-          28.45866698771715
+          29.242124990560114,
+          29.0567500051111,
+          28.832667041569948
         ],
         "stage_median_ms": {
-          "ras": 0.24437508545815945,
-          "mindens": 1.7190410289913416,
-          "debtrank": 1.2826670426875353,
-          "clearing": 0.4235419910401106,
-          "firesale_glt": 0.4238329129293561,
-          "firesale_mc": 24.45533301215619
+          "ras": 0.25658297818154097,
+          "mindens": 1.6864580102264881,
+          "debtrank": 1.2450420763343573,
+          "clearing": 0.4594579804688692,
+          "firesale_glt": 0.4461250500753522,
+          "firesale_mc": 24.917667033150792
         },
-        "peak_rss_mb": 100.28125,
+        "peak_rss_mb": 100.3125,
         "key_estimates": {
           "ras_iterations": 13,
           "ras_max_residual": 1.3988810110276972e-14,
@@ -525,25 +548,25 @@
         "num_asset_classes": 3,
         "num_scenarios": 1000,
         "runs": 3,
-        "load_ms": 0.8730420377105474,
-        "cold_ms": 357.32920898590237,
-        "median_ms": 340.05662496201694,
-        "min_ms": 338.7745840009302,
-        "max_ms": 341.35820798110217,
+        "load_ms": 0.8797909831628203,
+        "cold_ms": 349.6102500939742,
+        "median_ms": 341.51454106904566,
+        "min_ms": 338.5403749998659,
+        "max_ms": 349.05762504786253,
         "warm_runs_ms": [
-          341.35820798110217,
-          338.7745840009302,
-          340.05662496201694
+          349.05762504786253,
+          341.51454106904566,
+          338.5403749998659
         ],
         "stage_median_ms": {
-          "ras": 5.525125074200332,
-          "mindens": 94.2732080584392,
-          "debtrank": 27.986250002868474,
-          "clearing": 0.7074999157339334,
-          "firesale_glt": 1.4591660583391786,
-          "firesale_mc": 210.38512501399964
+          "ras": 5.514957942068577,
+          "mindens": 90.07133299019188,
+          "debtrank": 28.02154200617224,
+          "clearing": 0.681916018947959,
+          "firesale_glt": 1.4892499893903732,
+          "firesale_mc": 216.674416908063
         },
-        "peak_rss_mb": 301.28125,
+        "peak_rss_mb": 301.3125,
         "key_estimates": {
           "ras_iterations": 12,
           "ras_max_residual": 5.968558980384842e-13,
@@ -570,38 +593,45 @@
       "num_scenarios": 1000,
       "runs": 3,
       "threads_used": 18,
-      "load_ms": 0.5721670000000001,
-      "cold_ms": 23.504917,
-      "median_ms": 22.03125,
-      "mean_ms": 22.140416666666667,
-      "min_ms": 22.028292,
-      "max_ms": 22.361708,
+      "load_ms": 0.561583,
+      "cold_ms": 6.213292,
+      "median_ms": 5.085875,
+      "scale_ms_median": 5.085875,
+      "threads_scaling": {
+        "threads_1_ms": 15.827542,
+        "threads_n": 18,
+        "threads_n_ms": 5.085875,
+        "speedup_x": 3.1120587902769925
+      },
+      "mean_ms": 5.111222333333333,
+      "min_ms": 4.950292,
+      "max_ms": 5.2975,
       "warm_runs_ms": [
-        22.028292,
-        22.03125,
-        22.361708
+        5.085875,
+        5.2975,
+        4.950292
       ],
       "stage_median_ms": {
-        "ras": 1.0157079999999998,
-        "mindens": 2.197041,
-        "debtrank": 8.669792000000001,
-        "clearing": 1.991708,
-        "firesale_glt": 0.14300000000000002,
-        "firesale_mc": 7.623666
+        "ras": 0.335667,
+        "mindens": 0.941167,
+        "debtrank": 1.432542,
+        "clearing": 0.448625,
+        "firesale_glt": 0.11237499999999999,
+        "firesale_mc": 1.678667
       },
       "key_estimates": {
         "ras_iterations": 12,
         "ras_max_residual": 5.968558980384842e-13,
         "mindens_active_edges": 999,
-        "debtrank_linear": 0.16704992652882641,
-        "debtrank_spectral_radius": 0.5721764800408659,
-        "clearing_rv_greatest_shortfall": 22.448880751972105,
+        "debtrank_linear": 0.16704992652882644,
+        "debtrank_spectral_radius": 0.572176480040866,
+        "clearing_rv_greatest_shortfall": 22.448880751971945,
         "clearing_multiplicity_l1": 0.0,
         "glt_av": 0.04486598628752721,
         "dynamic_proportional_av": 0.028569831466971982,
-        "mc_mean_av": 0.014851132934744972,
-        "mc_var95_av": 0.028412534034348298,
-        "mc_es95_av": 0.028669092263147247
+        "mc_mean_av": 0.01485113293474497,
+        "mc_var95_av": 0.02841253403434834,
+        "mc_es95_av": 0.028669092263147244
       }
     }
   },

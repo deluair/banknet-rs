@@ -424,10 +424,17 @@ fn reconstruct_max_entropy_uniform_log_domain(
 
         if iter > 1 && max_row_est <= target_tol {
             // Check exact materialized residuals at (f, g) before applying f_next
-            let (mat, r_row, r_col) = materialize_uniform_ras(n, &f, &g, a, l);
+            let (mat, r_row, r_col, kl, active_edges) = materialize_uniform_ras(
+                n,
+                &f,
+                &g,
+                a,
+                l,
+                &active_rows,
+                &active_cols,
+                config.edge_threshold,
+            );
             if r_row <= target_tol && r_col <= target_tol {
-                let kl = compute_kl_uniform(&mat, &f, &g);
-                let active_edges = mat.count_greater_than(config.edge_threshold);
                 return Ok(RasResult {
                     matrix: mat,
                     log_row_potentials: f,
@@ -506,10 +513,17 @@ fn reconstruct_max_entropy_uniform_log_domain(
                 }
             }
             if est1 <= tol {
-                let (mat, r_row, r_col) = materialize_uniform_ras(n, &f, &g, a, l);
+                let (mat, r_row, r_col, kl, active_edges) = materialize_uniform_ras(
+                    n,
+                    &f,
+                    &g,
+                    a,
+                    l,
+                    &active_rows,
+                    &active_cols,
+                    config.edge_threshold,
+                );
                 if r_row <= tol && r_col <= tol {
-                    let kl = compute_kl_uniform(&mat, &f, &g);
-                    let active_edges = mat.count_greater_than(config.edge_threshold);
                     return Ok(RasResult {
                         matrix: mat,
                         log_row_potentials: f,
@@ -525,7 +539,16 @@ fn reconstruct_max_entropy_uniform_log_domain(
         }
     }
 
-    let (mat, r_row, r_col) = materialize_uniform_ras(n, &f, &g, a, l);
+    let (mat, r_row, r_col, kl, active_edges) = materialize_uniform_ras(
+        n,
+        &f,
+        &g,
+        a,
+        l,
+        &active_rows,
+        &active_cols,
+        config.edge_threshold,
+    );
     if r_row <= tol && r_col <= tol {
         converged = true;
     }
@@ -537,8 +560,6 @@ fn reconstruct_max_entropy_uniform_log_domain(
             tolerance: tol,
         });
     }
-    let kl = compute_kl_uniform(&mat, &f, &g);
-    let active_edges = mat.count_greater_than(config.edge_threshold);
     Ok(RasResult {
         matrix: mat,
         log_row_potentials: f,
@@ -566,29 +587,170 @@ fn lse_excluding_into(
     log_sum_exp(buf)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn materialize_uniform_ras(
     n: usize,
     f: &[f64],
     g: &[f64],
     a: &[f64],
     l: &[f64],
-) -> (Matrix, f64, f64) {
-    let mut mat = Matrix::zeros(n, n);
-    let data = mat.as_mut_slice();
-    for (i, &fi) in f.iter().enumerate().take(n) {
-        if fi == f64::NEG_INFINITY {
-            continue;
+    active_rows: &[usize],
+    active_cols: &[usize],
+    edge_threshold: f64,
+) -> (Matrix, f64, f64, f64, usize) {
+    let mut min_f = f64::INFINITY;
+    let mut max_f = f64::NEG_INFINITY;
+    for &i in active_rows {
+        let fi = f[i];
+        if fi < min_f {
+            min_f = fi;
         }
-        let row_off = i * n;
-        for (j, &gj) in g.iter().enumerate().take(n) {
-            if i == j || gj == f64::NEG_INFINITY {
-                continue;
-            }
-            data[row_off + j] = (fi + gj).exp();
+        if fi > max_f {
+            max_f = fi;
         }
     }
-    let rs = mat.row_sums();
-    let cs = mat.col_sums();
+    let mut min_g = f64::INFINITY;
+    let mut max_g = f64::NEG_INFINITY;
+    for &j in active_cols {
+        let gj = g[j];
+        if gj < min_g {
+            min_g = gj;
+        }
+        if gj > max_g {
+            max_g = gj;
+        }
+    }
+    let safe_factor = min_f > -650.0
+        && max_f < 650.0
+        && min_g > -650.0
+        && max_g < 650.0
+        && (min_f + min_g) > -700.0
+        && (max_f + max_g) < 700.0;
+
+    let mut mat = Matrix::zeros(n, n);
+    let data = mat.as_mut_slice();
+    let mut rs = vec![0.0_f64; n];
+    let mut cs = vec![0.0_f64; n];
+    let mut cs_comp = vec![0.0_f64; n];
+    let mut active_edges = 0usize;
+
+    if safe_factor {
+        // Precompute O(N) exponentials: 2N exp() calls instead of N*(N-1) exp() calls.
+        let mut exp_f = vec![0.0_f64; n];
+        let mut exp_g = vec![0.0_f64; n];
+        for &i in active_rows {
+            exp_f[i] = f[i].exp();
+        }
+        for &j in active_cols {
+            exp_g[j] = g[j].exp();
+        }
+        let all_cols_active = active_cols.len() == n;
+        for &i in active_rows {
+            let efi = exp_f[i];
+            let row_off = i * n;
+            let row = &mut data[row_off..row_off + n];
+            let mut r_sum = [0.0_f64; 4];
+            let mut r_cmp = [0.0_f64; 4];
+
+            if all_cols_active {
+                let (d_chunks, d_rem) = row.as_chunks_mut::<4>();
+                let (g_chunks, g_rem) = exp_g.as_chunks::<4>();
+                let (cs_chunks, cs_rem) = cs.as_chunks_mut::<4>();
+                let (cc_chunks, cc_rem) = cs_comp.as_chunks_mut::<4>();
+                for (blk, (((dc, gc), csc), ccc)) in d_chunks
+                    .iter_mut()
+                    .zip(g_chunks.iter())
+                    .zip(cs_chunks.iter_mut())
+                    .zip(cc_chunks.iter_mut())
+                    .enumerate()
+                {
+                    let base_j = blk * 4;
+                    for lane in 0..4 {
+                        let x = if base_j + lane == i {
+                            0.0
+                        } else {
+                            efi * gc[lane]
+                        };
+                        dc[lane] = x;
+                        if x > edge_threshold {
+                            active_edges += 1;
+                        }
+                        let sl = r_sum[lane];
+                        let t = sl + x;
+                        let v = t - sl;
+                        r_cmp[lane] += (sl - (t - v)) + (x - v);
+                        r_sum[lane] = t;
+
+                        let csl = csc[lane];
+                        let ct = csl + x;
+                        let cv = ct - csl;
+                        ccc[lane] += (csl - (ct - cv)) + (x - cv);
+                        csc[lane] = ct;
+                    }
+                }
+                let rem_base = d_chunks.len() * 4;
+                for (idx, ((dv, &gv), (csv, ccv))) in d_rem
+                    .iter_mut()
+                    .zip(g_rem.iter())
+                    .zip(cs_rem.iter_mut().zip(cc_rem.iter_mut()))
+                    .enumerate()
+                {
+                    let x = if rem_base + idx == i { 0.0 } else { efi * gv };
+                    *dv = x;
+                    if x > edge_threshold {
+                        active_edges += 1;
+                    }
+                    neumaier_step(&mut r_sum[0], &mut r_cmp[0], x);
+                    neumaier_step(csv, ccv, x);
+                }
+            } else {
+                for &j in active_cols {
+                    if i == j {
+                        continue;
+                    }
+                    let x = efi * exp_g[j];
+                    row[j] = x;
+                    if x > edge_threshold {
+                        active_edges += 1;
+                    }
+                    neumaier_step(&mut r_sum[0], &mut r_cmp[0], x);
+                    neumaier_step(&mut cs[j], &mut cs_comp[j], x);
+                }
+            }
+            let mut s = 0.0_f64;
+            let mut c = 0.0_f64;
+            neumaier_step(&mut s, &mut c, r_sum[0]);
+            neumaier_step(&mut s, &mut c, r_sum[1]);
+            neumaier_step(&mut s, &mut c, r_sum[2]);
+            neumaier_step(&mut s, &mut c, r_sum[3]);
+            rs[i] = (s + c) + ((r_cmp[0] + r_cmp[1]) + (r_cmp[2] + r_cmp[3]));
+        }
+    } else {
+        for &i in active_rows {
+            let fi = f[i];
+            let row_off = i * n;
+            let row = &mut data[row_off..row_off + n];
+            let mut r_sum = 0.0_f64;
+            let mut r_cmp = 0.0_f64;
+            for &j in active_cols {
+                if i == j {
+                    continue;
+                }
+                let x = (fi + g[j]).exp();
+                row[j] = x;
+                if x > edge_threshold {
+                    active_edges += 1;
+                }
+                neumaier_step(&mut r_sum, &mut r_cmp, x);
+                neumaier_step(&mut cs[j], &mut cs_comp[j], x);
+            }
+            rs[i] = r_sum + r_cmp;
+        }
+    }
+    for j in 0..n {
+        cs[j] += cs_comp[j];
+    }
+
     let r_row = rs
         .iter()
         .zip(a.iter())
@@ -597,36 +759,22 @@ fn materialize_uniform_ras(
         .iter()
         .zip(l.iter())
         .fold(0.0_f64, |acc, (&x, &t)| acc.max((x - t).abs()));
-    (mat, r_row, r_col)
-}
 
-fn compute_kl_uniform(mat: &Matrix, f: &[f64], g: &[f64]) -> f64 {
-    let n = mat.nrows();
-    let mut sum = 0.0_f64;
-    let mut comp = 0.0_f64;
-    let data = mat.as_slice();
-    for (i, &fi) in f.iter().enumerate().take(n) {
-        let row_off = i * n;
-        for (j, &gj) in g.iter().enumerate().take(n) {
-            if i == j {
-                continue;
-            }
-            let x = data[row_off + j];
-            let term = if x > 0.0 {
-                x * (fi + gj) - x + 1.0
-            } else {
-                1.0
-            };
-            let t = sum + term;
-            if sum.abs() >= term.abs() {
-                comp += (sum - t) + term;
-            } else {
-                comp += (term - t) + sum;
-            }
-            sum = t;
-        }
+    // Exact O(N) algebraic reduction of generalized KL divergence for uniform off-diagonal prior:
+    // sum_{i!=j} (x_ij*(f_i + g_j) - x_ij + 1) = sum_i (f_i - 1)*r_i + sum_j g_j*c_j + n*(n-1).
+    let mut kl_sum = 0.0_f64;
+    let mut kl_comp = 0.0_f64;
+    for &i in active_rows {
+        neumaier_step(&mut kl_sum, &mut kl_comp, (f[i] - 1.0) * rs[i]);
     }
-    (sum + comp).max(0.0)
+    for &j in active_cols {
+        neumaier_step(&mut kl_sum, &mut kl_comp, g[j] * cs[j]);
+    }
+    let off_diag = (n.saturating_mul(n.saturating_sub(1))) as f64;
+    neumaier_step(&mut kl_sum, &mut kl_comp, off_diag);
+    let kl = (kl_sum + kl_comp).max(0.0);
+
+    (mat, r_row, r_col, kl, active_edges)
 }
 
 /// Detects the exact star-boundary case $a_k + l_k = Z$ (Theorem 2.1), where the entire
@@ -1328,61 +1476,87 @@ fn select_greedy_dissortative_pair(
 }
 
 /// Extracts a small ($\le 8$) deterministic candidate subset on the stack containing the
-/// lexicographically smallest indices attaining the top-2 largest and bottom-2 smallest values.
+/// lexicographically smallest indices attaining the top-2 largest and bottom-2 smallest values
+/// in a single scan over `active`.
 fn extreme_candidates_stack(active: &[usize], vals: &[f64]) -> ([usize; 8], usize) {
     let mut cands = [0usize; 8];
-    let mut len = 0usize;
     if active.is_empty() {
         return (cands, 0);
     }
 
-    let mut max1_val = f64::NEG_INFINITY;
-    let mut min1_val = f64::INFINITY;
+    let mut max1_v = f64::NEG_INFINITY;
+    let mut max1_i = [0usize; 2];
+    let mut max1_n = 0usize;
+    let mut max2_v = f64::NEG_INFINITY;
+    let mut max2_i = [0usize; 2];
+    let mut max2_n = 0usize;
+
+    let mut min1_v = f64::INFINITY;
+    let mut min1_i = [0usize; 2];
+    let mut min1_n = 0usize;
+    let mut min2_v = f64::INFINITY;
+    let mut min2_i = [0usize; 2];
+    let mut min2_n = 0usize;
+
     for &idx in active {
         let v = vals[idx];
-        if v > max1_val {
-            max1_val = v;
+        if v > max1_v {
+            max2_v = max1_v;
+            max2_i = max1_i;
+            max2_n = max1_n;
+            max1_v = v;
+            max1_i[0] = idx;
+            max1_n = 1;
+        } else if v == max1_v {
+            if max1_n < 2 {
+                max1_i[max1_n] = idx;
+                max1_n += 1;
+            }
+        } else if v > max2_v {
+            max2_v = v;
+            max2_i[0] = idx;
+            max2_n = 1;
+        } else if v == max2_v && max2_n < 2 {
+            max2_i[max2_n] = idx;
+            max2_n += 1;
         }
-        if v < min1_val {
-            min1_val = v;
+
+        if v < min1_v {
+            min2_v = min1_v;
+            min2_i = min1_i;
+            min2_n = min1_n;
+            min1_v = v;
+            min1_i[0] = idx;
+            min1_n = 1;
+        } else if v == min1_v {
+            if min1_n < 2 {
+                min1_i[min1_n] = idx;
+                min1_n += 1;
+            }
+        } else if v < min2_v {
+            min2_v = v;
+            min2_i[0] = idx;
+            min2_n = 1;
+        } else if v == min2_v && min2_n < 2 {
+            min2_i[min2_n] = idx;
+            min2_n += 1;
         }
     }
 
-    let mut max2_val = f64::NEG_INFINITY;
-    let mut min2_val = f64::INFINITY;
-    for &idx in active {
-        let v = vals[idx];
-        if v < max1_val && v > max2_val {
-            max2_val = v;
-        }
-        if v > min1_val && v < min2_val {
-            min2_val = v;
-        }
-    }
-
-    let mut push_first_two = |target: f64| {
-        if !target.is_finite() {
-            return;
-        }
-        let mut count = 0usize;
-        for &idx in active {
-            if vals[idx] == target {
-                if !cands[..len].contains(&idx) && len < 8 {
-                    cands[len] = idx;
-                    len += 1;
-                }
-                count += 1;
-                if count >= 2 {
-                    break;
-                }
+    let mut len = 0usize;
+    for &(arr, cnt) in &[
+        (max1_i, max1_n),
+        (max2_i, max2_n),
+        (min1_i, min1_n),
+        (min2_i, min2_n),
+    ] {
+        for &idx in &arr[..cnt] {
+            if !cands[..len].contains(&idx) && len < 8 {
+                cands[len] = idx;
+                len += 1;
             }
         }
-    };
-
-    push_first_two(max1_val);
-    push_first_two(max2_val);
-    push_first_two(min1_val);
-    push_first_two(min2_val);
+    }
     cands[..len].sort_unstable();
     (cands, len)
 }
@@ -1423,6 +1597,7 @@ pub fn reconstruct_min_density(
 
     let mut active_a: Vec<usize> = (0..n).filter(|&i| ad[i] > 0.0).collect();
     let mut active_l: Vec<usize> = (0..n).filter(|&j| ld[j] > 0.0).collect();
+    let mut touched_edges: Vec<(usize, usize)> = Vec::with_capacity(2 * n);
     let mut pairs_buf: Vec<(usize, usize)> = Vec::new();
     let mut log_w_buf: Vec<f64> = Vec::new();
 
@@ -1475,6 +1650,9 @@ pub fn reconstruct_min_density(
         };
 
         let cur_x = x.get(i_star, j_star)?;
+        if cur_x == 0.0 {
+            touched_edges.push((i_star, j_star));
+        }
         if ad[i_star] <= ld[j_star] {
             let delta = ad[i_star];
             x.set(i_star, j_star, cur_x + delta)?;
@@ -1544,7 +1722,13 @@ pub fn reconstruct_min_density(
                 };
                 x.set(u, v, new_uv)?;
                 let cur_uk = x.get(u, k)?;
+                if cur_uk == 0.0 {
+                    touched_edges.push((u, k));
+                }
                 let cur_kv = x.get(k, v)?;
+                if cur_kv == 0.0 {
+                    touched_edges.push((k, v));
+                }
                 x.set(u, k, cur_uk + delta)?;
                 x.set(k, v, cur_kv + delta)?;
                 ad[k] = (ad[k] - delta).max(0.0);
@@ -1557,131 +1741,162 @@ pub fn reconstruct_min_density(
 
     // Phase B: Marginal-preserving 4-cycle link-reduction & simulated annealing refinement
     // Uses O(1) swap-remove active-edge index table (zero allocations / zero O(N^2) rescans).
+    // When refinement_steps == 0, skips the 2 MB matrix clone and computes residuals in O(|E|) = O(N).
     let mut refinement_swaps_accepted = 0usize;
-    let mut best_x = x.clone();
-    let mut cur_edges = collect_active_edges(&x, config.zero_tol);
-    let mut best_edge_count = cur_edges.len();
+    let (final_x, rs, cs, active_edges) = if config.refinement_steps > 0 {
+        let mut best_x = x.clone();
+        let xdata_ro = x.as_slice();
+        let mut cur_edges: Vec<(usize, usize)> = touched_edges
+            .iter()
+            .copied()
+            .filter(|&(i, j)| xdata_ro[i * n + j] > config.zero_tol)
+            .collect();
+        let mut best_edge_count = cur_edges.len();
 
-    if config.refinement_steps > 0 && cur_edges.len() >= 2 {
-        let mut edge_pos = vec![usize::MAX; n * n];
-        for (pos, &(ei, ej)) in cur_edges.iter().enumerate() {
-            edge_pos[ei * n + ej] = pos;
-        }
-        let steps_f = config.refinement_steps as f64;
-        let xdata = x.as_mut_slice();
-        for step in 0..config.refinement_steps {
-            let m = cur_edges.len();
-            if m < 2 {
-                break;
+        if cur_edges.len() >= 2 {
+            let mut edge_pos = vec![usize::MAX; n * n];
+            for (pos, &(ei, ej)) in cur_edges.iter().enumerate() {
+                edge_pos[ei * n + ej] = pos;
             }
-            let e1_idx = rng.next_usize_bounded(m)?;
-            let mut e2_idx = rng.next_usize_bounded(m - 1)?;
-            if e2_idx >= e1_idx {
-                e2_idx += 1;
-            }
-            let (i1, j1) = cur_edges[e1_idx];
-            let (i2, j2) = cur_edges[e2_idx];
-            if i1 == i2 || j1 == j2 || i1 == j2 || i2 == j1 {
-                continue;
-            }
-            let idx11 = i1 * n + j1;
-            let idx22 = i2 * n + j2;
-            let w1 = xdata[idx11];
-            let w2 = xdata[idx22];
-            if w1 <= config.zero_tol || w2 <= config.zero_tol {
-                continue;
-            }
-            let delta = w1.min(w2);
-            let idx12 = i1 * n + j2;
-            let idx21 = i2 * n + j1;
-            let w12 = xdata[idx12];
-            let w21 = xdata[idx21];
+            let steps_f = config.refinement_steps as f64;
+            let xdata = x.as_mut_slice();
+            for step in 0..config.refinement_steps {
+                let m = cur_edges.len();
+                if m < 2 {
+                    break;
+                }
+                let e1_idx = rng.next_usize_bounded(m)?;
+                let mut e2_idx = rng.next_usize_bounded(m - 1)?;
+                if e2_idx >= e1_idx {
+                    e2_idx += 1;
+                }
+                let (i1, j1) = cur_edges[e1_idx];
+                let (i2, j2) = cur_edges[e2_idx];
+                if i1 == i2 || j1 == j2 || i1 == j2 || i2 == j1 {
+                    continue;
+                }
+                let idx11 = i1 * n + j1;
+                let idx22 = i2 * n + j2;
+                let w1 = xdata[idx11];
+                let w2 = xdata[idx22];
+                if w1 <= config.zero_tol || w2 <= config.zero_tol {
+                    continue;
+                }
+                let delta = w1.min(w2);
+                let idx12 = i1 * n + j2;
+                let idx21 = i2 * n + j1;
+                let w12 = xdata[idx12];
+                let w21 = xdata[idx21];
 
-            let mut delta_edges: isize = 0;
-            if w1 - delta <= config.zero_tol {
-                delta_edges -= 1;
-            }
-            if w2 - delta <= config.zero_tol {
-                delta_edges -= 1;
-            }
-            if w12 <= config.zero_tol {
-                delta_edges += 1;
-            }
-            if w21 <= config.zero_tol {
-                delta_edges += 1;
-            }
+                let mut delta_edges: isize = 0;
+                if w1 - delta <= config.zero_tol {
+                    delta_edges -= 1;
+                }
+                if w2 - delta <= config.zero_tol {
+                    delta_edges -= 1;
+                }
+                if w12 <= config.zero_tol {
+                    delta_edges += 1;
+                }
+                if w21 <= config.zero_tol {
+                    delta_edges += 1;
+                }
 
-            let delta_v = config.link_cost * (delta_edges as f64);
-            let theta_t = config.inverse_temperature * (1.0 + 4.0 * (step as f64) / steps_f);
-            let accept = if delta_v <= 0.0 {
-                true
-            } else {
-                rng.next_f64() < (-theta_t * delta_v).exp()
-            };
-
-            if accept {
-                let nw1 = if w1 - delta <= 1e-15 * w1 {
-                    0.0
+                let delta_v = config.link_cost * (delta_edges as f64);
+                let theta_t = config.inverse_temperature * (1.0 + 4.0 * (step as f64) / steps_f);
+                let accept = if delta_v <= 0.0 {
+                    true
                 } else {
-                    w1 - delta
+                    rng.next_f64() < (-theta_t * delta_v).exp()
                 };
-                let nw2 = if w2 - delta <= 1e-15 * w2 {
-                    0.0
-                } else {
-                    w2 - delta
-                };
-                let nw12 = w12 + delta;
-                let nw21 = w21 + delta;
-                xdata[idx11] = nw1;
-                xdata[idx22] = nw2;
-                xdata[idx12] = nw12;
-                xdata[idx21] = nw21;
-                refinement_swaps_accepted += 1;
 
-                sync_edge_set(
-                    i1,
-                    j1,
-                    nw1 > config.zero_tol,
-                    n,
-                    &mut cur_edges,
-                    &mut edge_pos,
-                );
-                sync_edge_set(
-                    i2,
-                    j2,
-                    nw2 > config.zero_tol,
-                    n,
-                    &mut cur_edges,
-                    &mut edge_pos,
-                );
-                sync_edge_set(
-                    i1,
-                    j2,
-                    nw12 > config.zero_tol,
-                    n,
-                    &mut cur_edges,
-                    &mut edge_pos,
-                );
-                sync_edge_set(
-                    i2,
-                    j1,
-                    nw21 > config.zero_tol,
-                    n,
-                    &mut cur_edges,
-                    &mut edge_pos,
-                );
+                if accept {
+                    let nw1 = if w1 - delta <= 1e-15 * w1 {
+                        0.0
+                    } else {
+                        w1 - delta
+                    };
+                    let nw2 = if w2 - delta <= 1e-15 * w2 {
+                        0.0
+                    } else {
+                        w2 - delta
+                    };
+                    let nw12 = w12 + delta;
+                    let nw21 = w21 + delta;
+                    xdata[idx11] = nw1;
+                    xdata[idx22] = nw2;
+                    xdata[idx12] = nw12;
+                    xdata[idx21] = nw21;
+                    refinement_swaps_accepted += 1;
 
-                if cur_edges.len() < best_edge_count {
-                    best_edge_count = cur_edges.len();
-                    best_x.as_mut_slice().copy_from_slice(xdata);
+                    sync_edge_set(
+                        i1,
+                        j1,
+                        nw1 > config.zero_tol,
+                        n,
+                        &mut cur_edges,
+                        &mut edge_pos,
+                    );
+                    sync_edge_set(
+                        i2,
+                        j2,
+                        nw2 > config.zero_tol,
+                        n,
+                        &mut cur_edges,
+                        &mut edge_pos,
+                    );
+                    sync_edge_set(
+                        i1,
+                        j2,
+                        nw12 > config.zero_tol,
+                        n,
+                        &mut cur_edges,
+                        &mut edge_pos,
+                    );
+                    sync_edge_set(
+                        i2,
+                        j1,
+                        nw21 > config.zero_tol,
+                        n,
+                        &mut cur_edges,
+                        &mut edge_pos,
+                    );
+
+                    if cur_edges.len() < best_edge_count {
+                        best_edge_count = cur_edges.len();
+                        best_x.as_mut_slice().copy_from_slice(xdata);
+                    }
                 }
             }
         }
-    }
+        let rs = best_x.row_sums();
+        let cs = best_x.col_sums();
+        let active_edges = best_x.count_greater_than(config.zero_tol);
+        (best_x, rs, cs, active_edges)
+    } else {
+        let mut rs = vec![0.0_f64; n];
+        let mut rs_comp = vec![0.0_f64; n];
+        let mut cs = vec![0.0_f64; n];
+        let mut cs_comp = vec![0.0_f64; n];
+        let mut active_edges = 0usize;
+        let xdata = x.as_slice();
+        for &(i, j) in &touched_edges {
+            let v = xdata[i * n + j];
+            if v > 0.0 {
+                neumaier_step(&mut rs[i], &mut rs_comp[i], v);
+                neumaier_step(&mut cs[j], &mut cs_comp[j], v);
+                if v > config.zero_tol {
+                    active_edges += 1;
+                }
+            }
+        }
+        for i in 0..n {
+            rs[i] += rs_comp[i];
+            cs[i] += cs_comp[i];
+        }
+        (x, rs, cs, active_edges)
+    };
 
-    let final_x = best_x;
-    let rs = final_x.row_sums();
-    let cs = final_x.col_sums();
     let mut r_row = 0.0_f64;
     let mut r_col = 0.0_f64;
     let mut ad_sq_sum = 0.0_f64;
@@ -1699,7 +1914,6 @@ pub fn reconstruct_min_density(
         ld_sq_sum += ec * ec;
     }
 
-    let active_edges = final_x.count_greater_than(config.zero_tol);
     let max_edges = n * (n - 1);
     let density = if max_edges > 0 {
         (active_edges as f64) / (max_edges as f64)
@@ -1720,21 +1934,6 @@ pub fn reconstruct_min_density(
         rewirings_applied,
         refinement_swaps_accepted,
     })
-}
-
-fn collect_active_edges(x: &Matrix, zero_tol: f64) -> Vec<(usize, usize)> {
-    let n = x.nrows();
-    let data = x.as_slice();
-    let mut edges = Vec::new();
-    for i in 0..n {
-        let row_off = i * n;
-        for j in 0..n {
-            if i != j && data[row_off + j] > zero_tol {
-                edges.push((i, j));
-            }
-        }
-    }
-    edges
 }
 
 #[inline]

@@ -355,6 +355,7 @@ def main() -> None:
         "seed": args.seed,
         "alpha": args.alpha,
         "beta": args.beta,
+        "scale_ms_median": float(py_scale_bench["median_ms"]),
         "parity": {k: v for k, v in py_parity_bench.items() if k != "oracle_outputs"},
         "scale": {k: v for k, v in py_scale_bench.items() if k != "oracle_outputs"},
     }

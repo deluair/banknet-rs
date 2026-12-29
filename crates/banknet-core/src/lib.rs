@@ -35,7 +35,8 @@ pub mod rng;
 
 pub use clearing::{
     compute_clearing_bounds, compute_clearing_vector, evaluate_rescue_consortium,
-    ClearingBoundsResult, ClearingConfig, ClearingEquilibrium, ClearingResult, RescueEvaluation,
+    ClearingBoundsResult, ClearingConfig, ClearingContext, ClearingEquilibrium, ClearingResult,
+    RescueEvaluation,
 };
 pub use debtrank::{
     compute_debtrank, compute_individual_debtrank_profile, debtrank_jacobian, leverage_matrix,
