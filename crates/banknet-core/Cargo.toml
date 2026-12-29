@@ -1,0 +1,10 @@
+[package]
+name = "banknet-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Core pure-Rust interbank systemic contagion library: Max-Entropy RAS, Minimum-Density reconstruction, linear/nonlinear DebtRank, Rogers-Veraart clearing, and Greenwood-Landier-Thesmar fire-sale cascades"
+
+[dependencies]

@@ -1,0 +1,15 @@
+[package]
+name = "banknet-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Zero-dependency command-line interface for banknet-core interbank systemic contagion analytics"
+
+[[bin]]
+name = "banknet"
+path = "src/main.rs"
+
+[dependencies]
+banknet-core = { path = "../banknet-core" }

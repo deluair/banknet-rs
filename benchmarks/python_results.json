@@ -1,0 +1,89 @@
+{
+  "engine": "python_numpy_scipy",
+  "python_version": "3.12.3",
+  "numpy_version": "2.6.0",
+  "blas_threads": 1,
+  "seed": 42,
+  "alpha": 0.85,
+  "beta": 0.85,
+  "parity": {
+    "input": "/tmp/rust-econ-fleet/repos/banknet-rs/benchmarks/data/parity.csv",
+    "num_banks": 50,
+    "num_asset_classes": 3,
+    "num_scenarios": 1000,
+    "runs": 3,
+    "load_ms": 2.2788040223531425,
+    "cold_ms": 76.42567198490724,
+    "median_ms": 69.71861299825832,
+    "min_ms": 68.19690600968897,
+    "max_ms": 78.35260801948607,
+    "warm_runs_ms": [
+      68.19690600968897,
+      69.71861299825832,
+      78.35260801948607
+    ],
+    "stage_median_ms": {
+      "ras": 0.5076499946881086,
+      "mindens": 3.805299988016486,
+      "debtrank": 2.003628993406892,
+      "clearing": 1.068829995347187,
+      "firesale_glt": 1.1795570026151836,
+      "firesale_mc": 61.310710007091984
+    },
+    "peak_rss_mb": 105.5,
+    "key_estimates": {
+      "ras_iterations": 13,
+      "ras_max_residual": 1.3988810110276972e-14,
+      "mindens_active_edges": 99,
+      "debtrank_linear": 0.5483317551395419,
+      "debtrank_spectral_radius": 0.8351297267391117,
+      "clearing_rv_greatest_shortfall": 0.8269673958440298,
+      "clearing_multiplicity_l1": 0.0,
+      "glt_av": 0.058010442248832034,
+      "dynamic_proportional_av": 0.03238252201366862,
+      "mc_mean_av": 0.01847684763142227,
+      "mc_var95_av": 0.0321355868996161,
+      "mc_es95_av": 0.03234705267600793
+    }
+  },
+  "scale": {
+    "input": "/tmp/rust-econ-fleet/repos/banknet-rs/benchmarks/data/scale.csv",
+    "num_banks": 500,
+    "num_asset_classes": 3,
+    "num_scenarios": 1000,
+    "runs": 3,
+    "load_ms": 1.7586110043339431,
+    "cold_ms": 890.3669940191321,
+    "median_ms": 805.7228949910495,
+    "min_ms": 796.4037589845248,
+    "max_ms": 840.9690449771006,
+    "warm_runs_ms": [
+      840.9690449771006,
+      805.7228949910495,
+      796.4037589845248
+    ],
+    "stage_median_ms": {
+      "ras": 14.695396996103227,
+      "mindens": 153.40976999141276,
+      "debtrank": 56.91182002192363,
+      "clearing": 1.529220986412838,
+      "firesale_glt": 2.3564189905300736,
+      "firesale_mc": 575.3135189879686
+    },
+    "peak_rss_mb": 241.4609375,
+    "key_estimates": {
+      "ras_iterations": 12,
+      "ras_max_residual": 5.968558980384842e-13,
+      "mindens_active_edges": 999,
+      "debtrank_linear": 0.16704992652882641,
+      "debtrank_spectral_radius": 0.572176480041427,
+      "clearing_rv_greatest_shortfall": 22.448880751971952,
+      "clearing_multiplicity_l1": 0.0,
+      "glt_av": 0.04486598628752719,
+      "dynamic_proportional_av": 0.028569831466971993,
+      "mc_mean_av": 0.015389175915599542,
+      "mc_var95_av": 0.0283905017100048,
+      "mc_es95_av": 0.02868341922926984
+    }
+  }
+}
